@@ -40,6 +40,17 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="4.1.0" date="2026-11-30">
+      <description>
+        <p>Look inside an encrypted file without decrypting all of it to disk. All .timenc files stay compatible, in both directions.</p>
+        <ul>
+          <li>"Show contents" lists what is inside an encrypted file without writing anything to disk; tick files or folders and extract only those.</li>
+          <li>Text files up to 1 MB can be previewed straight from memory.</li>
+          <li>Decrypting a folder no longer writes its content to the disk twice, and is about 30% faster.</li>
+          <li>If a file already exists in the output folder, decryption stops before anything is moved instead of halfway through.</li>
+        </ul>
+      </description>
+    </release>
     <release version="4.0.0" date="2026-11-23">
       <description>
         <p>A new, much lighter interface. All .timenc files stay compatible, in both directions.</p>
