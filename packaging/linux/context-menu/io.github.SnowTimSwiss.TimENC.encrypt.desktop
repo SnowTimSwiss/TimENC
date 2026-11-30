@@ -1,0 +1,16 @@
+# Dolphin (KDE) service menu: right-click > "Encrypt with TimENC".
+# Installed to share/kio/servicemenus (KDE Frameworks 6) and
+# share/kservices5/ServiceMenus (KDE Frameworks 5).
+[Desktop Entry]
+Type=Service
+X-KDE-ServiceTypes=KonqPopupMenu/Plugin
+MimeType=all/all;
+X-KDE-Protocols=file
+X-KDE-RequiredNumberOfUrls=1
+Actions=encrypt
+
+[Desktop Action encrypt]
+Name=Encrypt with TimENC
+Name[de]=Mit TimENC verschlüsseln
+Icon=io.github.SnowTimSwiss.TimENC
+Exec=timenc-gui --encrypt %f

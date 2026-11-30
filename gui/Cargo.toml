@@ -21,6 +21,10 @@ pollster = "1"
 # Same version timenc uses; finds the config directory for the language setting.
 dirs = "5"
 
+[dev-dependencies]
+# Same version timenc uses.
+tempfile = "3"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita"] }
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
@@ -48,6 +52,8 @@ priority = "optional"
 # automatically; X11 and Wayland support is loaded when that session is used.
 depends = "$auto, libegl1, libgl1, libxkbcommon0"
 recommends = "libxkbcommon-x11-0, libwayland-client0, libwayland-egl1, libwayland-cursor0, xdg-desktop-portal"
+# Only for the "Encrypt with TimENC" entry in GNOME Files.
+suggests = "python3-nautilus"
 assets = [
     ["target/release/timenc-gui", "usr/bin/", "755"],
     ["../target/release/timenc", "usr/bin/", "755"],
@@ -57,6 +63,10 @@ assets = [
     ["../packaging/icons/32x32.png", "usr/share/icons/hicolor/32x32/apps/io.github.SnowTimSwiss.TimENC.png", "644"],
     ["../packaging/icons/128x128.png", "usr/share/icons/hicolor/128x128/apps/io.github.SnowTimSwiss.TimENC.png", "644"],
     ["../packaging/icons/128x128@2x.png", "usr/share/icons/hicolor/256x256/apps/io.github.SnowTimSwiss.TimENC.png", "644"],
+    ["../packaging/linux/context-menu/io.github.SnowTimSwiss.TimENC.encrypt.desktop", "usr/share/kio/servicemenus/", "644"],
+    ["../packaging/linux/context-menu/io.github.SnowTimSwiss.TimENC.encrypt.desktop", "usr/share/kservices5/ServiceMenus/", "644"],
+    ["../packaging/linux/context-menu/io.github.SnowTimSwiss.TimENC.nemo_action", "usr/share/nemo/actions/", "644"],
+    ["../packaging/linux/context-menu/timenc_nautilus.py", "usr/share/nautilus-python/extensions/", "644"],
     ["../README.md", "usr/share/doc/tim-enc/", "644"],
 ]
 
@@ -73,6 +83,10 @@ assets = [
     { source = "../packaging/icons/32x32.png", dest = "/usr/share/icons/hicolor/32x32/apps/io.github.SnowTimSwiss.TimENC.png", mode = "644" },
     { source = "../packaging/icons/128x128.png", dest = "/usr/share/icons/hicolor/128x128/apps/io.github.SnowTimSwiss.TimENC.png", mode = "644" },
     { source = "../packaging/icons/128x128@2x.png", dest = "/usr/share/icons/hicolor/256x256/apps/io.github.SnowTimSwiss.TimENC.png", mode = "644" },
+    { source = "../packaging/linux/context-menu/io.github.SnowTimSwiss.TimENC.encrypt.desktop", dest = "/usr/share/kio/servicemenus/io.github.SnowTimSwiss.TimENC.encrypt.desktop", mode = "644" },
+    { source = "../packaging/linux/context-menu/io.github.SnowTimSwiss.TimENC.encrypt.desktop", dest = "/usr/share/kservices5/ServiceMenus/io.github.SnowTimSwiss.TimENC.encrypt.desktop", mode = "644" },
+    { source = "../packaging/linux/context-menu/io.github.SnowTimSwiss.TimENC.nemo_action", dest = "/usr/share/nemo/actions/io.github.SnowTimSwiss.TimENC.nemo_action", mode = "644" },
+    { source = "../packaging/linux/context-menu/timenc_nautilus.py", dest = "/usr/share/nautilus-python/extensions/timenc_nautilus.py", mode = "644" },
     { source = "../README.md", dest = "/usr/share/doc/TimENC/README.md", mode = "644", doc = true },
 ]
 # Capabilities rather than package names, so the same package works on

@@ -91,7 +91,23 @@ Drawn with [egui](https://github.com/emilk/egui): no embedded browser, about
 * Follows the system light/dark setting
 * Double-clicking a `.timenc` file opens it in TimENC (on Linux it goes to the
   window that is already open)
+* Right-click > "Encrypt with TimENC" on a file or folder (see below)
 * English and German
+
+### Right-click menu
+
+The entry opens TimENC with the file or folder already filled in. It shows up
+when exactly one item is selected, since one `.timenc` file holds one file or
+folder. Behind it is `timenc-gui --encrypt <path>`, which you can also use in
+your own scripts.
+
+| Where | How |
+|-------|-----|
+| Windows | Added by the installer. On Windows 11 it is under "Show more options". Not with the portable `.exe`. |
+| KDE (Dolphin) | Added by the `.deb` and `.rpm` packages |
+| Cinnamon (Nemo) | Added by the `.deb` and `.rpm` packages |
+| GNOME (Files) | Added by the `.deb` and `.rpm` packages; needs nautilus-python (`python3-nautilus` / `nautilus-python`), then restart Files with `nautilus -q` |
+| macOS, AppImage, Flatpak | Not yet. Flatpak can't install file manager entries. |
 
 ## How it works
 

@@ -29,8 +29,8 @@ fn main() -> eframe::Result {
     // a Flatpak app through /proc/<pid>, which that would make unreadable.)
     timenc::hardening::disable_core_dumps();
 
-    let open_file = paths::find_timenc_path(std::env::args_os().skip(1));
-    let server = match single_instance::start(open_file.as_deref()) {
+    let open_request = paths::parse_launch_args(std::env::args_os().skip(1));
+    let server = match single_instance::start(open_request.as_ref()) {
         single_instance::Startup::Forwarded => return Ok(()),
         single_instance::Startup::Primary(server) => server,
     };
@@ -55,7 +55,7 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             Ok(Box::new(app::TimencApp::new(
                 cc,
-                open_file,
+                open_request,
                 server,
                 #[cfg(target_os = "linux")]
                 theme_watcher,

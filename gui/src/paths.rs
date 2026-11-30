@@ -10,15 +10,50 @@ pub fn is_timenc_file(path: &Path) -> bool {
         && path.is_file()
 }
 
-/// Picks the first existing `.timenc` file out of the launch arguments, for
-/// "Open with TimENC" and file associations.
-pub fn find_timenc_path<I>(args: I) -> Option<PathBuf>
+/// What a launch (or a second launch handed to the running window) asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenRequest {
+    /// "Encrypt with TimENC" from a file manager's context menu.
+    Encrypt(PathBuf),
+    /// Double-click or "Open with TimENC" on a `.timenc` file.
+    Decrypt(PathBuf),
+}
+
+/// Flag the context-menu entries pass before the file or folder to encrypt.
+pub const ENCRYPT_FLAG: &str = "--encrypt";
+
+/// Reads the launch arguments: `--encrypt <path>` for an existing file or
+/// folder, otherwise the first existing `.timenc` file. Anything else is
+/// ignored, so a stray argument just opens the normal window.
+pub fn parse_launch_args<I>(args: I) -> Option<OpenRequest>
 where
     I: IntoIterator<Item = OsString>,
 {
-    args.into_iter()
-        .map(PathBuf::from)
-        .find(|path| is_timenc_file(path))
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        if arg == ENCRYPT_FLAG {
+            if let Some(request) = args.next().and_then(|path| encrypt_request(PathBuf::from(path))) {
+                return Some(request);
+            }
+            continue;
+        }
+        let path = PathBuf::from(arg);
+        if is_timenc_file(&path) {
+            return Some(OpenRequest::Decrypt(path));
+        }
+    }
+    None
+}
+
+/// An encrypt request for `path` if it exists, made absolute so it still
+/// points at the same thing when handed to a window with another working
+/// directory.
+pub fn encrypt_request(path: PathBuf) -> Option<OpenRequest> {
+    if !(path.is_file() || path.is_dir()) {
+        return None;
+    }
+    let path = std::path::absolute(&path).unwrap_or(path);
+    Some(OpenRequest::Encrypt(path))
 }
 
 fn trim_separators(input: &str) -> &str {
@@ -82,6 +117,41 @@ mod tests {
         );
         assert_eq!(suggest_encrypted_output("file"), "file.timenc");
         assert_eq!(suggest_encrypted_output("  "), "");
+    }
+
+    #[test]
+    fn launch_args() {
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("doc.pdf");
+        let enc = dir.path().join("doc.timenc");
+        std::fs::write(&plain, b"x").unwrap();
+        std::fs::write(&enc, b"x").unwrap();
+        let args = |list: &[&std::ffi::OsStr]| {
+            parse_launch_args(list.iter().map(|a| a.to_os_string()))
+        };
+
+        assert_eq!(args(&[enc.as_os_str()]), Some(OpenRequest::Decrypt(enc.clone())));
+        assert_eq!(args(&[plain.as_os_str()]), None);
+        assert_eq!(
+            args(&["--encrypt".as_ref(), plain.as_os_str()]),
+            Some(OpenRequest::Encrypt(plain.clone()))
+        );
+        assert_eq!(
+            args(&["--encrypt".as_ref(), dir.path().as_os_str()]),
+            Some(OpenRequest::Encrypt(dir.path().to_path_buf()))
+        );
+        // A .timenc file can be encrypted again when asked explicitly.
+        assert_eq!(
+            args(&["--encrypt".as_ref(), enc.as_os_str()]),
+            Some(OpenRequest::Encrypt(enc.clone()))
+        );
+        let missing = dir.path().join("missing");
+        assert_eq!(args(&["--encrypt".as_ref(), missing.as_os_str()]), None);
+        assert_eq!(args(&["--encrypt".as_ref()]), None);
+        assert_eq!(
+            args(&["--encrypt".as_ref(), missing.as_os_str(), enc.as_os_str()]),
+            Some(OpenRequest::Decrypt(enc.clone()))
+        );
     }
 
     #[test]

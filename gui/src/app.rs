@@ -13,7 +13,7 @@ use timenc::{DecryptOptions, EncryptOptions, KdfProfile};
 
 use crate::config;
 use crate::i18n::{Language, Strings};
-use crate::paths::{suggest_decrypted_output, suggest_encrypted_output};
+use crate::paths::{suggest_decrypted_output, suggest_encrypted_output, OpenRequest};
 use crate::secret::SecretString;
 use crate::single_instance;
 use crate::theme::{self, Palette};
@@ -89,7 +89,7 @@ pub struct TimencApp {
     focus_keyfile_output: bool,
     running: Option<Running>,
     dialog: Option<PendingDialog>,
-    open_requests: Receiver<Option<PathBuf>>,
+    open_requests: Receiver<Option<OpenRequest>>,
     _instance: Option<single_instance::Guard>,
     #[cfg(target_os = "linux")]
     theme_watcher: theme::system::Watcher,
@@ -100,7 +100,7 @@ pub struct TimencApp {
 impl TimencApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
-        open_file: Option<PathBuf>,
+        open_request: Option<OpenRequest>,
         server: Option<single_instance::Server>,
         #[cfg(target_os = "linux")] theme_watcher: theme::system::Watcher,
     ) -> Self {
@@ -111,11 +111,11 @@ impl TimencApp {
         #[cfg(target_os = "linux")]
         theme_watcher.attach(ctx);
 
-        let (open_tx, open_requests): (Sender<Option<PathBuf>>, _) = mpsc::channel();
+        let (open_tx, open_requests): (Sender<Option<OpenRequest>>, _) = mpsc::channel();
         let instance = server.map(|server| {
             let ctx = ctx.clone();
-            server.serve(move |path| {
-                let _ = open_tx.send(path);
+            server.serve(move |request| {
+                let _ = open_tx.send(request);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 ctx.request_repaint();
@@ -142,8 +142,8 @@ impl TimencApp {
             #[cfg(target_os = "linux")]
             applied_theme: None,
         };
-        if let Some(path) = open_file {
-            app.open_encrypted(path);
+        if let Some(request) = open_request {
+            app.open_request(request);
         }
         app
     }
@@ -166,12 +166,27 @@ impl TimencApp {
         self.result = Some(message.to_string());
     }
 
-    /// A `.timenc` file from the command line, a second launch, or a drop.
-    fn open_encrypted(&mut self, path: PathBuf) {
-        let text = path.to_string_lossy().into_owned();
-        self.set_decrypt_input(text.clone());
-        self.page = Page::Decrypt;
-        self.result = Some(text);
+    /// A request from the command line or a second launch: a `.timenc` file
+    /// to decrypt, or a file or folder from "Encrypt with TimENC".
+    fn open_request(&mut self, request: OpenRequest) {
+        // Don't swap the form out from under a running operation.
+        if self.busy() {
+            return;
+        }
+        match request {
+            OpenRequest::Decrypt(path) => {
+                let text = path.to_string_lossy().into_owned();
+                self.set_decrypt_input(text.clone());
+                self.page = Page::Decrypt;
+                self.result = Some(text);
+            }
+            OpenRequest::Encrypt(path) => {
+                let text = path.to_string_lossy().into_owned();
+                self.set_encrypt_input(text.clone());
+                self.page = Page::Encrypt;
+                self.result = Some(text);
+            }
+        }
     }
 
     fn set_encrypt_input(&mut self, value: String) {
@@ -815,8 +830,8 @@ impl eframe::App for TimencApp {
         self.poll_running();
         self.poll_dialog();
         while let Ok(request) = self.open_requests.try_recv() {
-            if let Some(path) = request {
-                self.open_encrypted(path);
+            if let Some(request) = request {
+                self.open_request(request);
             }
         }
         let dropped = ctx.input(|i| {
