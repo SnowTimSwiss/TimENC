@@ -1,6 +1,6 @@
 ; TimENC installer for Windows.
 ;
-; Build: makensis /DVERSION=4.0.0 /DEXE=path\to\timenc-gui.exe /DOUTFILE=TimENC_4.0.0_x64-setup.exe installer.nsi
+; Build: makensis /DVERSION=4.1.0 /DEXE=path\to\timenc-gui.exe /DOUTFILE=TimENC_4.1.0_x64-setup.exe installer.nsi
 ;
 ; Installs for the current user only (no administrator prompt), into the same
 ; folder and under the same uninstall entry as the earlier Tauri-built
@@ -22,6 +22,8 @@ Unicode true
 !define APP "TimENC"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP}"
 !define PROGID "TimENC.File"
+; Context-menu verb on every file (*) and folder (Directory).
+!define VERB "TimENC.Encrypt"
 
 Name "${APP}"
 OutFile "${OUTFILE}"
@@ -48,6 +50,19 @@ VIAddVersionKey "LegalCopyright" "GPL-3.0, TimENC Contributors"
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "German"
 
+LangString VERB_LABEL ${LANG_ENGLISH} "Encrypt with TimENC"
+LangString VERB_LABEL ${LANG_GERMAN} "Mit TimENC verschl${U+00FC}sseln"
+
+; Writes the "Encrypt with TimENC" entry under one class key. MultiSelectModel
+; "Single" shows it only when exactly one item is selected, since one archive
+; holds one file or folder. On Windows 11 it is under "Show more options".
+!macro WriteEncryptVerb CLASS
+  WriteRegStr HKCU "Software\Classes\${CLASS}\shell\${VERB}" "MUIVerb" "$(VERB_LABEL)"
+  WriteRegStr HKCU "Software\Classes\${CLASS}\shell\${VERB}" "Icon" "$INSTDIR\${APP}.exe,0"
+  WriteRegStr HKCU "Software\Classes\${CLASS}\shell\${VERB}" "MultiSelectModel" "Single"
+  WriteRegStr HKCU "Software\Classes\${CLASS}\shell\${VERB}\command" "" '"$INSTDIR\${APP}.exe" --encrypt "%1"'
+!macroend
+
 Section "Install"
   SetOutPath "$INSTDIR"
   ; Wait for a running TimENC to close before replacing it.
@@ -69,6 +84,10 @@ Section "Install"
   WriteRegStr HKCU "Software\Classes\${PROGID}" "" "TimENC Encrypted File"
   WriteRegStr HKCU "Software\Classes\${PROGID}\DefaultIcon" "" "$INSTDIR\${APP}.exe,0"
   WriteRegStr HKCU "Software\Classes\${PROGID}\shell\open\command" "" '"$INSTDIR\${APP}.exe" "%1"'
+
+  ; Right-click > "Encrypt with TimENC" on files and folders.
+  !insertmacro WriteEncryptVerb "*"
+  !insertmacro WriteEncryptVerb "Directory"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${APP}"
@@ -90,6 +109,8 @@ Section "Uninstall"
   StrCmp $0 "${PROGID}" 0 +2
     DeleteRegKey HKCU "Software\Classes\.timenc"
   DeleteRegKey HKCU "Software\Classes\${PROGID}"
+  DeleteRegKey HKCU "Software\Classes\*\shell\${VERB}"
+  DeleteRegKey HKCU "Software\Classes\Directory\shell\${VERB}"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 SectionEnd

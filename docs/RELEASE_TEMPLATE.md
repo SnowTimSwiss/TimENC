@@ -27,6 +27,7 @@ doesn't apply, and publish it with `docs/releases/apply.sh`.
 | 3.1 | Belt and Braces |
 | 3.2 | Overdrive |
 | 4.0 | Featherweight |
+| 4.1 | Keyhole |
 
 ## Title
 

@@ -1,0 +1,12 @@
+# Nemo (Cinnamon) action: right-click > "Encrypt with TimENC".
+# Installed to share/nemo/actions.
+[Nemo Action]
+Name=Encrypt with TimENC
+Name[de]=Mit TimENC verschlüsseln
+Comment=Encrypt the selected file or folder
+Comment[de]=Die ausgewählte Datei oder den Ordner verschlüsseln
+Icon-Name=io.github.SnowTimSwiss.TimENC
+Exec=timenc-gui --encrypt %F
+Selection=s
+Extensions=any;
+Dependencies=timenc-gui;

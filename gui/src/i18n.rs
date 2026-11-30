@@ -100,6 +100,17 @@ pub struct Strings {
     pub dec_delete_label: &'static str,
     pub dec_delete_hint: &'static str,
     pub dec_submit: &'static str,
+    pub contents_btn: &'static str,
+    pub contents_hint: &'static str,
+    /// `{n}` is replaced by the number of entries.
+    pub contents_count: &'static str,
+    pub select_all: &'static str,
+    pub select_none: &'static str,
+    /// `{n}` is replaced by the number of picked entries.
+    pub extract_btn: &'static str,
+    pub preview_btn: &'static str,
+    pub preview_note: &'static str,
+    pub preview_not_text: &'static str,
 
     pub tools_title: &'static str,
     pub tools_hint: &'static str,
@@ -124,6 +135,8 @@ pub struct Strings {
 
     pub encrypted_ok: &'static str,
     pub decrypted_ok: &'static str,
+    pub extracted_ok: &'static str,
+    pub listed_ok: &'static str,
     pub keyfile_ok: &'static str,
     pub path_prefix: &'static str,
     /// `{v}` is replaced by the format version.
@@ -182,6 +195,15 @@ pub static EN: Strings = Strings {
     dec_delete_label: "Delete the encrypted file afterwards",
     dec_delete_hint: "Only once decryption has succeeded and the output is on disk.",
     dec_submit: "Decrypt",
+    contents_btn: "Show contents",
+    contents_hint: "Reads the whole file once. Nothing is written to disk.",
+    contents_count: "{n} entries",
+    select_all: "All",
+    select_none: "None",
+    extract_btn: "Extract selected ({n})",
+    preview_btn: "Preview",
+    preview_note: "Shown from memory only. Nothing was written to disk.",
+    preview_not_text: "No preview: this is not a text file. Extract it to open it.",
 
     tools_title: "Tools",
     tools_hint: "A keyfile is 32 random bytes used alongside your password. Both are needed to decrypt - keep it somewhere separate.",
@@ -206,6 +228,8 @@ pub static EN: Strings = Strings {
 
     encrypted_ok: "File encrypted successfully",
     decrypted_ok: "File decrypted successfully",
+    extracted_ok: "Selection extracted successfully",
+    listed_ok: "Contents loaded",
     keyfile_ok: "Keyfile created successfully",
     path_prefix: "Path",
     legacy_warning: " - but this file uses the old v{v} format, which cannot detect a truncated file. Encrypt the result again to upgrade it.",
@@ -263,6 +287,15 @@ pub static DE: Strings = Strings {
     dec_delete_label: "Verschlüsselte Datei danach löschen",
     dec_delete_hint: "Erst wenn die Entschlüsselung geklappt hat und die Ausgabe auf der Festplatte ist.",
     dec_submit: "Entschlüsseln",
+    contents_btn: "Inhalt anzeigen",
+    contents_hint: "Liest die ganze Datei einmal durch. Auf die Festplatte wird nichts geschrieben.",
+    contents_count: "{n} Einträge",
+    select_all: "Alle",
+    select_none: "Keine",
+    extract_btn: "Auswahl extrahieren ({n})",
+    preview_btn: "Vorschau",
+    preview_note: "Nur aus dem Arbeitsspeicher angezeigt. Auf die Festplatte wurde nichts geschrieben.",
+    preview_not_text: "Keine Vorschau: Das ist keine Textdatei. Zum Öffnen bitte extrahieren.",
 
     tools_title: "Werkzeuge",
     tools_hint: "Ein Keyfile sind 32 zufällige Bytes zusätzlich zum Passwort. Zum Entschlüsseln braucht es beides - bewahre es getrennt auf.",
@@ -287,6 +320,8 @@ pub static DE: Strings = Strings {
 
     encrypted_ok: "Datei erfolgreich verschlüsselt",
     decrypted_ok: "Datei erfolgreich entschlüsselt",
+    extracted_ok: "Auswahl erfolgreich extrahiert",
+    listed_ok: "Inhalt geladen",
     keyfile_ok: "Keyfile erfolgreich erstellt",
     path_prefix: "Pfad",
     legacy_warning: " - aber diese Datei nutzt das alte v{v}-Format, das eine abgeschnittene Datei nicht erkennen kann. Verschlüssle das Ergebnis erneut, um es zu aktualisieren.",

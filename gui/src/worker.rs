@@ -9,8 +9,11 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
-use timenc::{DecryptOptions, EncryptOptions};
-use zeroize::Zeroize;
+use timenc::{Credentials, DecryptOptions, EncryptOptions, Listing};
+use zeroize::{Zeroize, Zeroizing};
+
+/// Largest file the preview reads into memory.
+pub const PREVIEW_LIMIT: u64 = 1024 * 1024;
 
 pub enum Job {
     Encrypt {
@@ -24,6 +27,23 @@ pub enum Job {
     Keyfile {
         output: PathBuf,
     },
+    /// Show what is inside an encrypted file.
+    List {
+        input: PathBuf,
+        credentials: Credentials,
+    },
+    /// Decrypt only the picked entries.
+    Extract {
+        input: PathBuf,
+        options: DecryptOptions,
+        entries: Vec<PathBuf>,
+    },
+    /// Read one file into memory for the preview.
+    Preview {
+        input: PathBuf,
+        credentials: Credentials,
+        entry: PathBuf,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -31,6 +51,9 @@ pub enum JobKind {
     Encrypt,
     Decrypt,
     Keyfile,
+    List,
+    Extract,
+    Preview,
 }
 
 pub enum Outcome {
@@ -38,6 +61,16 @@ pub enum Outcome {
         path: PathBuf,
         /// Set when a decrypted file used a pre-v6 format.
         legacy_version: Option<u8>,
+    },
+    Listing {
+        /// The encrypted file the listing belongs to.
+        input: PathBuf,
+        listing: Listing,
+    },
+    Preview {
+        entry: PathBuf,
+        /// Wiped when the preview is closed.
+        data: Zeroizing<Vec<u8>>,
     },
     Failure(String),
 }
@@ -70,6 +103,9 @@ pub fn spawn(job: Job, wake: impl FnOnce() + Send + 'static) -> Running {
         Job::Encrypt { .. } => JobKind::Encrypt,
         Job::Decrypt { .. } => JobKind::Decrypt,
         Job::Keyfile { .. } => JobKind::Keyfile,
+        Job::List { .. } => JobKind::List,
+        Job::Extract { .. } => JobKind::Extract,
+        Job::Preview { .. } => JobKind::Preview,
     };
     let (sender, receiver) = mpsc::channel();
     let spawned = thread::Builder::new()
@@ -96,7 +132,58 @@ fn run(job: Job) -> Outcome {
         Job::Encrypt { input, options } => outcome(timenc::encrypt(&input, options), None),
         Job::Decrypt { input, options } => decrypt(input, options),
         Job::Keyfile { output } => outcome(timenc::generate_keyfile(&output), None),
+        Job::List { input, credentials } => {
+            let result = retry_trimmed(&credentials.password, |password| {
+                let attempt = Credentials::new(password, credentials.keyfile_path.clone());
+                timenc::list(&input, &attempt)
+            });
+            match result {
+                Ok(listing) => Outcome::Listing { input, listing },
+                Err(e) => Outcome::Failure(e.to_string()),
+            }
+        }
+        Job::Extract {
+            input,
+            options,
+            entries,
+        } => {
+            let result = retry_trimmed(&options.password, |password| {
+                let mut attempt = options.clone();
+                attempt.password.zeroize();
+                attempt.password = password;
+                timenc::extract(&input, attempt, &entries)
+            });
+            outcome(result, None)
+        }
+        Job::Preview {
+            input,
+            credentials,
+            entry,
+        } => {
+            let result = retry_trimmed(&credentials.password, |password| {
+                let attempt = Credentials::new(password, credentials.keyfile_path.clone());
+                timenc::read_file(&input, &attempt, &entry, PREVIEW_LIMIT)
+            });
+            match result {
+                Ok(data) => Outcome::Preview { entry, data },
+                Err(e) => Outcome::Failure(e.to_string()),
+            }
+        }
     }
+}
+
+/// Earlier GUI versions trimmed whitespace off the password, so a file
+/// encrypted there with a password like "secret " was really encrypted with
+/// "secret". Keep those files readable by retrying trimmed.
+fn retry_trimmed<T>(
+    password: &str,
+    mut attempt: impl FnMut(String) -> timenc::Result<T>,
+) -> timenc::Result<T> {
+    let result = attempt(password.to_string());
+    if matches!(result, Err(timenc::Error::DecryptionFailed)) && password != password.trim() {
+        return attempt(password.trim().to_string());
+    }
+    result
 }
 
 fn outcome(result: timenc::Result<PathBuf>, legacy_version: Option<u8>) -> Outcome {

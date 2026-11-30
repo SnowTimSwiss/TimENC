@@ -2,6 +2,7 @@
 //!
 //! Supports the current encrypted-metadata format and older streaming files.
 
+pub mod archive;
 pub mod crypto;
 pub mod format;
 pub mod error;
@@ -10,4 +11,5 @@ pub mod operations;
 
 pub use crypto::{KdfParams, KdfProfile};
 pub use error::{Error, Result};
-pub use operations::{encrypt, decrypt, generate_keyfile, EncryptOptions, DecryptOptions};
+pub use archive::{list, read_file, Credentials, Entry, EntryKind, Listing};
+pub use operations::{decrypt, encrypt, extract, generate_keyfile, DecryptOptions, EncryptOptions};
