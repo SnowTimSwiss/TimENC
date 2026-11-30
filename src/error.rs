@@ -64,6 +64,15 @@ pub enum Error {
     #[error("Unsafe entry in archive: {0}")]
     UnsafeArchiveEntry(String),
 
+    #[error("Not in the encrypted file: {0}")]
+    EntryNotFound(String),
+
+    #[error("{path} is larger than {limit} bytes")]
+    EntryTooLarge { path: String, limit: u64 },
+
+    #[error("The encrypted file is only deleted when everything in it is decrypted")]
+    DeleteSourceWithSelection,
+
     #[error("Unusable keyfile: {0}")]
     InvalidKeyfile(String),
 

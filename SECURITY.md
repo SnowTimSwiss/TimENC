@@ -143,12 +143,20 @@ in every mode.
   unsafe.
 * **Extracted symlinks are restored as written**, including absolute targets, so
   that backing up and restoring a folder works.
-* **Decryption writes plaintext to a temporary file** next to the output before
-  extracting, so the whole stream is authenticated first. On failure the file is
-  unlinked, not wiped.
+* **Decryption writes plaintext into the output folder before the stream is
+  fully authenticated**: a single file into a temporary file, a folder into a
+  hidden staging folder (`.timenc-*`). Every chunk written has passed its
+  authentication tag, so this is data the sender really encrypted; what is not
+  known yet is whether the file is complete. Nothing is moved into place until
+  it is, and on failure the partial output is unlinked, not wiped. The plaintext
+  is written once: earlier versions wrote a folder's whole tar archive to a
+  temporary file and then extracted it, a second copy.
+* **The preview** keeps the file in a buffer that is wiped when the preview is
+  closed, but egui lays the text out for display, and that copy sits in its text
+  cache until it is evicted, as with "Show" on a password field.
 * **No limit on the decompressed size.** Someone who knows the password can send
   a file that expands to more than your disk holds. Decryption then fails with
-  an I/O error and the temporary file is removed.
+  an I/O error and the partial output is removed.
 * **GUI passwords** are typed into a buffer that is wiped when it grows, when a
   character is deleted and after each operation, and the password fields keep
   no copies. Pressing "Show" lays the text out for display, and that copy sits

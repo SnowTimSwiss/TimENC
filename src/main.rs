@@ -3,7 +3,10 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
-use timenc::{encrypt, decrypt, generate_keyfile, EncryptOptions, DecryptOptions, KdfProfile};
+use timenc::{
+    decrypt, encrypt, extract, generate_keyfile, list, Credentials, DecryptOptions, EncryptOptions,
+    EntryKind, KdfProfile,
+};
 
 /// Argon2id cost profile, as selectable on the command line.
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -148,8 +151,26 @@ enum Commands {
         keyfile: Option<PathBuf>,
 
         /// Delete the .timenc file after it has been decrypted successfully
-        #[arg(long)]
+        #[arg(long, conflicts_with = "only")]
         delete_source: bool,
+
+        /// Only decrypt this entry (a path as `timenc list` shows it; a folder
+        /// brings everything in it). Can be given several times.
+        #[arg(long, value_name = "PATH")]
+        only: Vec<PathBuf>,
+    },
+
+    /// List what is inside a .timenc file, without writing anything to disk
+    List {
+        /// The .timenc file
+        input: PathBuf,
+
+        #[command(flatten)]
+        password: PasswordArgs,
+
+        /// Keyfile, if the file was encrypted with one
+        #[arg(short, long)]
+        keyfile: Option<PathBuf>,
     },
 
     /// Generate a new keyfile
@@ -195,6 +216,7 @@ fn main() {
             password,
             keyfile,
             delete_source,
+            only,
         } => password.resolve(false).and_then(|password| {
             let legacy_version = timenc::operations::file_format_version(&input)
                 .ok()
@@ -205,9 +227,12 @@ fn main() {
                 output_dir: output,
                 delete_source,
             };
-            let result = decrypt(&input, options)
-                .map(|_| ())
-                .map_err(|e| e.to_string());
+            let result = if only.is_empty() {
+                decrypt(&input, options)
+            } else {
+                extract(&input, options, &only)
+            };
+            let result = result.map(|_| ()).map_err(|e| e.to_string());
             if let (Ok(()), Some(version)) = (&result, legacy_version) {
                 eprintln!(
                     "Warning: {} uses the old v{} format, which cannot detect a truncated \
@@ -217,6 +242,29 @@ fn main() {
                 );
             }
             result
+        }),
+        Commands::List {
+            input,
+            password,
+            keyfile,
+        } => password.resolve(false).and_then(|password| {
+            let listing = list(&input, &Credentials::new(password, keyfile))
+                .map_err(|e| e.to_string())?;
+            use std::io::Write;
+            let mut out = std::io::stdout().lock();
+            for entry in &listing.entries {
+                let path = entry.path.display();
+                let written = match entry.kind {
+                    EntryKind::File => writeln!(out, "{:>12}  {}", entry.size, path),
+                    EntryKind::Directory => writeln!(out, "{:>12}  {}/", "", path),
+                    EntryKind::Symlink => writeln!(out, "{:>12}  {} (link)", "", path),
+                };
+                // The reader went away (`timenc list | head`): stop quietly.
+                if written.is_err() {
+                    break;
+                }
+            }
+            Ok(())
         }),
         Commands::GenerateKeyfile { output } => generate_keyfile(&output)
             .map(|_| ())

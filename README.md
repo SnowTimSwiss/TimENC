@@ -33,6 +33,8 @@ scope, the threat model, and how to report something.
   was written to disk and decrypted again to check it
 * No unencrypted temp copies when encrypting: folders and compressed data are
   streamed straight into the encryptor
+* Look inside without decrypting to disk: list the contents, extract only the
+  files you pick, or preview a text file in memory
 * Passwords and keys are wiped from memory after use
 
 ## Download
@@ -54,6 +56,10 @@ timenc decrypt secret.timenc -o ./out
 # Without a terminal: read the password from the first line of a file
 timenc encrypt photos/ -o photos.timenc --password-file ~/.timenc-pass --compress
 
+# See what is inside, then take out a single file
+timenc list photos.timenc
+timenc decrypt photos.timenc -o ./out --only photos/2024/beach.jpg
+
 # Make a keyfile, then use it
 timenc generate-keyfile my.key
 timenc encrypt secret.pdf -o secret.timenc -k my.key
@@ -63,6 +69,7 @@ timenc encrypt secret.pdf -o secret.timenc -k my.key
 |---------|--------------|
 | `encrypt <input> -o <output>` | Encrypt a file or folder. The output must not exist yet. |
 | `decrypt <input> -o <folder>` | Decrypt a `.timenc` file into a folder |
+| `list <input>` | Show what is inside, without writing anything to disk |
 | `generate-keyfile <output>` | Write 32 random bytes to a new keyfile (mode `0600` on Unix) |
 
 | Option | What it does |
@@ -75,6 +82,7 @@ timenc encrypt secret.pdf -o secret.timenc -k my.key
 | `--pad` | Hide the exact size, at most about 12% bigger (encrypt only) |
 | `--kdf-profile` | `balanced` (default) or `paranoid` (encrypt only) |
 | `--delete-source` | Delete the input afterwards. Off by default. When encrypting, the new file is verified first. |
+| `--only <path>` | Decrypt only this entry, as `list` shows it; a folder brings everything in it. Repeatable. (decrypt only) |
 | `-h`, `-V` | Help, version |
 
 `TIMENC_THREADS=<n>` limits the number of worker threads (default: all cores,
@@ -88,6 +96,8 @@ Drawn with [egui](https://github.com/emilk/egui): no embedded browser, about
 * Drag & drop, native file dialogs
 * Password strength indicator and a repeat field, so a typo can't lock you out
 * Built-in keyfile generator
+* "Show contents" on the Decrypt page: tick files or folders and extract just
+  those, or preview a text file (up to 1 MB) straight from memory
 * Follows the system light/dark setting
 * Double-clicking a `.timenc` file opens it in TimENC (on Linux it goes to the
   window that is already open)
@@ -123,9 +133,17 @@ your own scripts.
 5. The data is encrypted in 64 KiB chunks. Every chunk authenticates the whole
    header, its own position, and whether it is the last chunk. That is what
    catches truncation, reordering, duplication and appended data.
-6. Decryption writes the plaintext to a temporary file next to the output
-   first, and only moves it into place once the whole stream has been
-   authenticated.
+6. Decryption streams the data straight into the output: a single file into a
+   temporary file next to its destination, a folder entry by entry into a
+   hidden staging folder inside the output folder. Only chunks whose tag
+   verified are passed on, and the output is moved into place only once the
+   whole stream, final chunk included, has been authenticated. On any failure
+   it is removed again. Existing files are never replaced: a conflict is
+   reported before anything is moved.
+
+Listing, partial extraction and the preview read the whole file the same way,
+so they take about as long as a full decryption: the format has no index to
+jump to one file.
 
 Because every file gets its own subkeys, chunk nonces are simple counters. No
 random nonces, no nonce reuse.

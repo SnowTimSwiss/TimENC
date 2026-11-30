@@ -1,13 +1,13 @@
 //! File-level encryption, decryption, and keyfile operations.
 
+use crate::archive;
 use crate::crypto::{self, KdfProfile};
 use crate::error::{Error, Result};
-use crate::format::{self, Header};
+use crate::format;
 use blake2::{Blake2b512, Digest};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufReader, BufWriter, Read, Seek, Write};
-use std::path::Component;
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 use zeroize::Zeroize;
@@ -22,7 +22,7 @@ pub const MAX_KEYFILE_BYTES: u64 = 16 * 1024 * 1024;
 ///
 /// An empty keyfile is rejected rather than accepted as "no extra entropy": the
 /// user asked for a second factor and would silently get none.
-fn read_keyfile(path: &Path) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+pub(crate) fn read_keyfile(path: &Path) -> Result<zeroize::Zeroizing<Vec<u8>>> {
     let file = File::open(path)?;
     let mut bytes = zeroize::Zeroizing::new(Vec::new());
     file.take(MAX_KEYFILE_BYTES + 1).read_to_end(&mut bytes)?;
@@ -551,166 +551,122 @@ fn sync_dir(dir: &Path) {
 
 /// Decrypts a `.timenc` file.
 ///
+/// A single file is written to a temporary file next to its destination and
+/// renamed into place at the end; a folder is unpacked as the data arrives
+/// into a hidden staging folder inside `output_dir` and moved into place at
+/// the end. Either way the plaintext is written once, nothing becomes visible
+/// before the whole file has been authenticated, and on any failure the
+/// partial output is removed again. Existing files are never replaced.
+///
 /// The encrypted file is only removed when [`DecryptOptions::delete_source`]
 /// is set, and only after the decrypted output has been synced to disk.
 pub fn decrypt(input_path: &Path, options: DecryptOptions) -> Result<PathBuf> {
-    if !input_path.exists() {
-        return Err(Error::FileNotFound {
-            path: input_path.to_string_lossy().to_string(),
-        });
+    decrypt_selected(input_path, &options, None)
+}
+
+/// Decrypts only some entries of a `.timenc` file: the paths are as
+/// [`crate::archive::list`] reports them, and a folder brings everything in
+/// it. The output keeps the folder structure, starting from the encrypted
+/// folder's own name.
+///
+/// The whole file is still read and authenticated. Fails with
+/// [`Error::EntryNotFound`] if a path is not in the file, and with
+/// [`Error::DeleteSourceWithSelection`] if `delete_source` is set, since the
+/// encrypted file would still hold everything that was not picked.
+pub fn extract(input_path: &Path, options: DecryptOptions, entries: &[PathBuf]) -> Result<PathBuf> {
+    if options.delete_source {
+        return Err(Error::DeleteSourceWithSelection);
     }
-
-    let mut file = File::open(input_path)?;
-    let mut version_bytes = [0u8; 7];
-    file.read_exact(&mut version_bytes)?;
-    if &version_bytes[0..6] != crypto::MAGIC {
-        return Err(Error::InvalidFormat);
+    if entries.is_empty() {
+        return Err(Error::EntryNotFound(String::new()));
     }
-    let version = version_bytes[6];
-    file.seek(std::io::SeekFrom::Start(0))?;
+    decrypt_selected(input_path, &options, Some(entries))
+}
 
-    let keyfile_bytes = match options.keyfile_path {
-        Some(ref keyfile_path) => Some(read_keyfile(keyfile_path)?),
-        None => None,
-    };
-    let keyfile_bytes = keyfile_bytes.as_ref().map(|bytes| bytes.as_slice());
+/// Decrypted output that is complete but not yet visible.
+enum Staged {
+    File {
+        temp: NamedTempFile,
+        target: PathBuf,
+    },
+    Dir {
+        staging: tempfile::TempDir,
+        files: Vec<PathBuf>,
+    },
+}
 
-    // The temp file holding the decrypted plaintext must live on the same
-    // filesystem as output_dir so it can be moved into place with a rename().
-    // Under Flatpak, /tmp is a sandbox-private mount distinct from the host
-    // directories exposed to the app, so renaming across them fails with EXDEV
-    // ("Invalid cross-device link", os error 18).
+fn decrypt_selected(
+    input_path: &Path,
+    options: &DecryptOptions,
+    entries: Option<&[PathBuf]>,
+) -> Result<PathBuf> {
+    // Temporary output must live on the same filesystem as output_dir so it
+    // can be moved into place with a rename(). Under Flatpak, /tmp is a
+    // sandbox-private mount distinct from the host directories exposed to the
+    // app, so renaming across them fails with EXDEV.
     fs::create_dir_all(&options.output_dir)?;
+    let output_dir = &options.output_dir;
 
-    let result = match version {
-        3 => {
-            let (header, _header_len) = Header::read_from(&mut file)?;
-            let temp_file = NamedTempFile::new_in(&options.output_dir)?;
-            let temp_path = temp_file.path().to_path_buf();
-
-            let mut temp_file_handle = File::create(&temp_path)?;
-            format::v3::decrypt_streaming(
-                &mut file,
-                &mut temp_file_handle,
-                &header,
-                options.password.as_bytes(),
-                keyfile_bytes,
-            )?;
-            temp_file_handle.sync_all()?;
-
-            handle_decrypted_output(
-                header.original_name,
-                header.is_dir,
-                &temp_path,
-                &options.output_dir,
-                options.delete_source,
-            )
-        }
-        4 | 5 => {
-            let (header, _header_len) = format::v4::Header::read_from(&mut file)?;
-            let mut encrypted_metadata = vec![0u8; header.metadata_len as usize];
-            file.read_exact(&mut encrypted_metadata)?;
-            let metadata = format::v4::decrypt_metadata(
-                &encrypted_metadata,
-                &header,
-                options.password.as_bytes(),
-                keyfile_bytes,
-            )?;
-
-            let temp_file = NamedTempFile::new_in(&options.output_dir)?;
-            let temp_path = temp_file.path().to_path_buf();
-            let temp_file_handle = File::create(&temp_path)?;
-            if metadata.compressed {
-                let mut decompressing_writer = zstd::stream::write::Decoder::new(temp_file_handle)?;
-                format::v4::decrypt_streaming(
-                    &mut file,
-                    &mut decompressing_writer,
-                    &header,
-                    options.password.as_bytes(),
-                    keyfile_bytes,
-                )?;
-                decompressing_writer.flush()?;
-                decompressing_writer.into_inner().sync_all()?;
+    let staged = archive::stream_payload(
+        input_path,
+        &options.password,
+        options.keyfile_path.as_deref(),
+        |info, reader| {
+            let mut selection = entries.map(archive::Selection::new);
+            if info.is_dir {
+                let staging = tempfile::Builder::new()
+                    .prefix(".timenc-")
+                    .tempdir_in(output_dir)?;
+                let files = archive::unpack(reader, staging.path(), selection.as_mut())?;
+                if let Some(selection) = &selection {
+                    selection.ensure_all_found()?;
+                }
+                Ok(Staged::Dir { staging, files })
             } else {
-                let mut temp_file_handle = temp_file_handle;
-                format::v4::decrypt_streaming(
-                    &mut file,
-                    &mut temp_file_handle,
-                    &header,
-                    options.password.as_bytes(),
-                    keyfile_bytes,
-                )?;
-                temp_file_handle.sync_all()?;
+                let name = format::sanitize_output_name(&info.name)?;
+                if let Some(selection) = &mut selection {
+                    selection.wants(Path::new(name));
+                    selection.ensure_all_found()?;
+                }
+                let target = output_dir.join(name);
+                let mut temp = NamedTempFile::new_in(output_dir)?;
+                io::copy(reader, temp.as_file_mut())?;
+                Ok(Staged::File { temp, target })
             }
+        },
+    )?;
 
-            handle_decrypted_output(
-                metadata.original_name,
-                metadata.is_dir,
-                &temp_path,
-                &options.output_dir,
-                options.delete_source,
-            )
+    // The stream is authenticated from here on; make the output visible.
+    let output = match staged {
+        Staged::File { temp, target } => {
+            temp.as_file().sync_all()?;
+            persist_new_file(temp, &target)?;
+            target
         }
-        6 => {
-            let (header, _header_len) = format::v6::Header::read_from(&mut file)?;
-
-            let keys = format::v6::derive_file_keys(
-                options.password.as_bytes(),
-                keyfile_bytes,
-                &header.salt,
-                header.kdf,
-            )?;
-            // Rejects a wrong password or keyfile before any ciphertext is
-            // touched, and pins the file to exactly one key.
-            header.verify_commitment(&keys)?;
-
-            let mut encrypted_metadata = vec![0u8; header.metadata_len as usize];
-            file.read_exact(&mut encrypted_metadata)?;
-            let metadata = format::v6::decrypt_metadata(&encrypted_metadata, &header, &keys)?;
-
-            let temp_file = NamedTempFile::new_in(&options.output_dir)?;
-            let temp_path = temp_file.path().to_path_buf();
-            let temp_file_handle = File::create(&temp_path)?;
-            if metadata.compressed {
-                let mut decompressing_writer = zstd::stream::write::Decoder::new(temp_file_handle)?;
-                format::v6::decrypt_streaming(
-                    &mut file,
-                    &mut decompressing_writer,
-                    &header,
-                    &metadata,
-                    &keys,
-                )?;
-                decompressing_writer.flush()?;
-                decompressing_writer.into_inner().sync_all()?;
-            } else {
-                let mut temp_file_handle = temp_file_handle;
-                format::v6::decrypt_streaming(
-                    &mut file,
-                    &mut temp_file_handle,
-                    &header,
-                    &metadata,
-                    &keys,
-                )?;
-                temp_file_handle.sync_all()?;
+        Staged::Dir { staging, files } => {
+            // Make the extracted files durable before the caller may delete the
+            // encrypted source. That is one fsync per file, which dominates the
+            // time for a folder of many small files, so only then.
+            // Best-effort: Windows only flushes handles opened for writing,
+            // which a read-only file cannot give.
+            if options.delete_source {
+                for file in &files {
+                    let _ = File::open(file).and_then(|file| file.sync_all());
+                }
             }
-
-            handle_decrypted_output(
-                metadata.original_name,
-                metadata.is_dir,
-                &temp_path,
-                &options.output_dir,
-                options.delete_source,
-            )
+            archive::move_into(staging.path(), output_dir)?;
+            // What is left of the staging folder (folders that were merged
+            // into existing ones) is removed when it is dropped.
+            drop(staging);
+            output_dir.clone()
         }
-        _ => Err(Error::UnsupportedVersion { version }),
     };
+    sync_dir(output_dir);
 
-    if result.is_ok() && options.delete_source {
-        drop(file);
+    if options.delete_source {
         best_effort_secure_delete_file(input_path)?;
     }
-
-    result
+    Ok(output)
 }
 
 /// Writes a new keyfile with random bytes.
@@ -810,111 +766,4 @@ fn best_effort_secure_delete_file(path: &Path) -> Result<()> {
     drop(file);
     fs::remove_file(path)?;
     Ok(())
-}
-
-/// Returns true if an archive entry path could escape the output directory.
-///
-/// Rejects absolute paths, root or drive prefixes, and `..` segments, and also
-/// rejects paths that contain no normal component at all.
-fn has_unsafe_path_components(path: &Path) -> bool {
-    let mut has_normal = false;
-
-    for component in path.components() {
-        match component {
-            Component::Normal(_) => has_normal = true,
-            Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return true,
-        }
-    }
-
-    !has_normal
-}
-
-/// Accepts only the entry types TimENC itself writes: regular files,
-/// directories and symlinks.
-///
-/// Anything else a hostile archive could carry - hard links (which alias files
-/// outside the output directory), FIFOs, character and block devices - is
-/// refused rather than recreated on the victim's machine.
-fn ensure_supported_entry_type(kind: tar::EntryType) -> Result<()> {
-    if kind.is_file() || kind.is_dir() || kind.is_symlink() || kind.is_pax_global_extensions() {
-        return Ok(());
-    }
-    Err(Error::UnsafeArchiveEntry(format!("{kind:?}")))
-}
-
-/// Moves decrypted data from the temporary file into the output directory,
-/// unpacking the tar archive for directories and rejecting unsafe paths.
-///
-/// `sync_extracted` makes every extracted file durable before returning. That
-/// is one `fsync` per file, which dominates the time for a folder of many small
-/// files, so it is only requested when the encrypted source is about to be
-/// deleted and the extracted copy becomes the only one.
-fn handle_decrypted_output(
-    original_name: String,
-    is_dir: bool,
-    temp_path: &Path,
-    output_dir: &Path,
-    sync_extracted: bool,
-) -> Result<PathBuf> {
-    fs::create_dir_all(output_dir)?;
-
-    if is_dir {
-        let tar_file = File::open(temp_path)?;
-        let mut tar_archive = tar::Archive::new(tar_file);
-        tar_archive.set_overwrite(false);
-
-        let mut extracted_files = Vec::new();
-        for entry in tar_archive.entries()? {
-            let mut entry = entry?;
-            ensure_supported_entry_type(entry.header().entry_type())?;
-            let entry_path = entry.path()?.into_owned();
-            if has_unsafe_path_components(&entry_path) {
-                return Err(Error::PathTraversal);
-            }
-            if !entry.unpack_in(output_dir)? {
-                return Err(Error::PathTraversal);
-            }
-            if entry.header().entry_type().is_file() {
-                extracted_files.push(output_dir.join(&entry_path));
-            }
-        }
-
-        // Make sure the extracted files are on disk before the caller may
-        // delete the encrypted source. Best-effort: Windows only flushes
-        // handles opened for writing, which a read-only file cannot give.
-        if sync_extracted {
-            for extracted in &extracted_files {
-                let _ = File::open(extracted).and_then(|file| file.sync_all());
-            }
-        }
-
-        Ok(output_dir.to_path_buf())
-    } else {
-        let safe_name = format::sanitize_output_name(&original_name)?;
-        let target_path = output_dir.join(safe_name);
-
-        let already_exists = || Error::FileExists {
-            path: target_path.to_string_lossy().to_string(),
-        };
-
-        // A hard link fails if anything (a file, or a symlink planted in the
-        // meantime) already sits at the target, unlike a rename, which would
-        // silently replace it between an `exists()` check and the move.
-        match fs::hard_link(temp_path, &target_path) {
-            Ok(()) => {
-                fs::remove_file(temp_path)?;
-            }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(already_exists()),
-            // File systems without hard links (FAT, some network shares):
-            // check first and rename.
-            Err(_) => {
-                if fs::symlink_metadata(&target_path).is_ok() {
-                    return Err(already_exists());
-                }
-                fs::rename(temp_path, &target_path)?;
-            }
-        }
-        Ok(target_path)
-    }
 }

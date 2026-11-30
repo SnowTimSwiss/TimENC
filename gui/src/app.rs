@@ -9,7 +9,8 @@ use eframe::egui::{
     self, vec2, Align, CentralPanel, Color32, Frame, Key, Layout, Margin, Panel, RichText,
     ScrollArea, Ui,
 };
-use timenc::{DecryptOptions, EncryptOptions, KdfProfile};
+use timenc::{Credentials, DecryptOptions, EncryptOptions, Entry, EntryKind, KdfProfile, Listing};
+use zeroize::Zeroizing;
 
 use crate::config;
 use crate::i18n::{Language, Strings};
@@ -55,6 +56,74 @@ struct DecryptForm {
     show_password: bool,
     keyfile: String,
     delete_source: bool,
+    /// "Show contents" result for the file currently in `input`.
+    contents: Option<Contents>,
+    /// A file read into memory; wiped when the preview is closed.
+    preview: Option<Preview>,
+}
+
+struct Contents {
+    /// The `input` the listing was made for; a different input drops it.
+    input: String,
+    rows: Vec<ContentRow>,
+}
+
+struct ContentRow {
+    entry: Entry,
+    /// The last path component, shown indented by `depth`.
+    label: String,
+    depth: usize,
+    checked: bool,
+}
+
+impl Contents {
+    fn new(input: String, listing: Listing) -> Self {
+        let rows = listing
+            .entries
+            .into_iter()
+            .map(|entry| {
+                let depth = entry.path.components().count().saturating_sub(1);
+                let mut label = entry
+                    .path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if entry.kind == EntryKind::Directory {
+                    label.push('/');
+                }
+                ContentRow {
+                    entry,
+                    label,
+                    depth,
+                    checked: false,
+                }
+            })
+            .collect();
+        Self { input, rows }
+    }
+
+    fn picked(&self) -> Vec<PathBuf> {
+        self.rows
+            .iter()
+            .filter(|row| row.checked)
+            .map(|row| row.entry.path.clone())
+            .collect()
+    }
+
+    /// Checking or unchecking a folder does the same to everything in it.
+    fn set_checked(&mut self, index: usize, checked: bool) {
+        let folder = self.rows[index].entry.path.clone();
+        for row in &mut self.rows {
+            if row.entry.path.starts_with(&folder) {
+                row.checked = checked;
+            }
+        }
+    }
+}
+
+struct Preview {
+    entry: PathBuf,
+    data: Zeroizing<Vec<u8>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -400,6 +469,79 @@ impl TimencApp {
         self.start(ctx, Job::Decrypt { input, options });
     }
 
+    /// Input and credentials for the jobs that only read the encrypted file.
+    fn read_request(&mut self) -> Option<(PathBuf, Credentials)> {
+        let s = self.s();
+        if self.busy() {
+            return None;
+        }
+        let input = self.dec.input.trim();
+        if input.is_empty() {
+            self.fail(s.missing_input);
+            return None;
+        }
+        if self.dec.password.is_empty() {
+            self.fail(s.missing_password);
+            return None;
+        }
+        let credentials = Credentials::new(
+            self.dec.password.to_unprotected_string(),
+            optional_path(&self.dec.keyfile),
+        );
+        Some((PathBuf::from(input), credentials))
+    }
+
+    fn submit_list(&mut self, ctx: &egui::Context) {
+        if let Some((input, credentials)) = self.read_request() {
+            self.start(ctx, Job::List { input, credentials });
+        }
+    }
+
+    fn submit_preview(&mut self, ctx: &egui::Context, entry: PathBuf) {
+        if let Some((input, credentials)) = self.read_request() {
+            self.start(
+                ctx,
+                Job::Preview {
+                    input,
+                    credentials,
+                    entry,
+                },
+            );
+        }
+    }
+
+    fn submit_extract(&mut self, ctx: &egui::Context) {
+        let s = self.s();
+        let Some(entries) = self.dec.contents.as_ref().map(Contents::picked) else {
+            return;
+        };
+        if entries.is_empty() {
+            return;
+        }
+        let output = self.dec.output.trim();
+        if output.is_empty() {
+            return self.fail(s.missing_output);
+        }
+        let output_dir = PathBuf::from(output);
+        if let Some((input, credentials)) = self.read_request() {
+            let options = DecryptOptions {
+                password: credentials.password.clone(),
+                keyfile_path: credentials.keyfile_path.clone(),
+                output_dir,
+                // Only the whole file is ever deleted.
+                delete_source: false,
+            };
+            self.start(
+                ctx,
+                Job::Extract {
+                    input,
+                    options,
+                    entries,
+                },
+            );
+        }
+    }
+
     fn submit_keyfile(&mut self, ctx: &egui::Context) {
         if self.busy() {
             return;
@@ -430,7 +572,10 @@ impl TimencApp {
                 let mut message = match kind {
                     JobKind::Encrypt => s.encrypted_ok,
                     JobKind::Decrypt => s.decrypted_ok,
+                    JobKind::Extract => s.extracted_ok,
                     JobKind::Keyfile => s.keyfile_ok,
+                    // These report through their own outcomes.
+                    JobKind::List | JobKind::Preview => s.ready,
                 }
                 .to_string();
                 if let Some(version) = legacy_version {
@@ -449,13 +594,32 @@ impl TimencApp {
                     JobKind::Decrypt => {
                         self.dec.password.clear();
                         self.dec.show_password = false;
+                        self.dec.contents = None;
                     }
+                    // The password stays while the contents are on screen, so
+                    // more can be extracted or previewed.
+                    JobKind::Extract | JobKind::List | JobKind::Preview => {}
                     JobKind::Keyfile => {
                         let text = path.to_string_lossy().into_owned();
                         self.enc.keyfile = text.clone();
                         self.dec.keyfile = text;
                     }
                 }
+            }
+            Outcome::Listing { input, listing } => {
+                let count = listing.entries.len();
+                self.dec.contents = Some(Contents::new(input.to_string_lossy().into_owned(), listing));
+                let message = format!(
+                    "{} - {}",
+                    s.listed_ok,
+                    s.contents_count.replace("{n}", &count.to_string())
+                );
+                self.set_status(StatusKind::Success, message);
+            }
+            Outcome::Preview { entry, data } => {
+                self.dec.preview = Some(Preview { entry, data });
+                self.status_kind = StatusKind::Neutral;
+                self.status_text = None;
             }
             // On failure the passwords stay, so a wrong keyfile can be fixed
             // without typing everything again.
@@ -624,6 +788,14 @@ impl TimencApp {
         let s = self.s();
         let ctx = ui.ctx().clone();
         self.submit = false;
+        if self
+            .dec
+            .contents
+            .as_ref()
+            .is_some_and(|c| c.input != self.dec.input.trim())
+        {
+            self.dec.contents = None;
+        }
         widgets::page_title(ui, s.dec_title);
         widgets::page_hint(ui, p, s.dec_hint);
 
@@ -704,6 +876,144 @@ impl TimencApp {
             .inner;
         if button.clicked() || self.submit {
             self.submit_decrypt(&ctx);
+        }
+
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let busy = self.busy();
+            if ui
+                .add_enabled_ui(!busy, |ui| widgets::secondary_button(ui, s.contents_btn))
+                .inner
+                .clicked()
+            {
+                self.submit_list(&ctx);
+            }
+            widgets::small_text(ui, s.contents_hint, p.text_weak);
+        });
+        if self.dec.contents.is_some() {
+            ui.add_space(8.0);
+            self.contents_card(ui, p);
+        }
+        self.preview_window(&ctx, p);
+    }
+
+    fn contents_card(&mut self, ui: &mut Ui, p: &Palette) {
+        let s = self.s();
+        let ctx = ui.ctx().clone();
+        let busy = self.busy();
+        let Some(contents) = &mut self.dec.contents else {
+            return;
+        };
+        let mut toggled = None;
+        let mut preview = None;
+        let mut extract = false;
+
+        widgets::card(ui, p, |ui| {
+            // Compact rows: the form's 36 px controls make a list hard to scan.
+            let spacing = ui.spacing_mut();
+            spacing.interact_size.y = 22.0;
+            spacing.item_spacing.y = 2.0;
+            spacing.button_padding = vec2(8.0, 2.0);
+            ui.horizontal(|ui| {
+                widgets::small_text(
+                    ui,
+                    &s.contents_count.replace("{n}", &contents.rows.len().to_string()),
+                    p.text_weak,
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.small_button(s.select_none).clicked() {
+                        contents.rows.iter_mut().for_each(|row| row.checked = false);
+                    }
+                    if ui.small_button(s.select_all).clicked() {
+                        contents.rows.iter_mut().for_each(|row| row.checked = true);
+                    }
+                });
+            });
+            ui.separator();
+            ScrollArea::vertical()
+                .max_height(280.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for (index, row) in contents.rows.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.add_space(row.depth as f32 * 16.0);
+                            let mut checked = row.checked;
+                            if ui.checkbox(&mut checked, row.label.as_str()).changed() {
+                                toggled = Some((index, checked));
+                            }
+                            let size = vec2(ui.available_width(), ui.spacing().interact_size.y);
+                            let right = Layout::right_to_left(Align::Center);
+                            ui.allocate_ui_with_layout(size, right, |ui| {
+                                if row.entry.kind == EntryKind::File {
+                                    if row.entry.size <= worker::PREVIEW_LIMIT
+                                        && ui
+                                            .add_enabled(!busy, egui::Button::new(s.preview_btn).small())
+                                            .clicked()
+                                    {
+                                        preview = Some(row.entry.path.clone());
+                                    }
+                                    ui.label(
+                                        RichText::new(format_size(row.entry.size))
+                                            .color(p.text_weak)
+                                            .monospace(),
+                                    );
+                                }
+                            });
+                        });
+                    }
+                });
+            ui.separator();
+            let picked = contents.rows.iter().filter(|row| row.checked).count();
+            let label = s.extract_btn.replace("{n}", &picked.to_string());
+            if ui
+                .add_enabled_ui(!busy && picked > 0, |ui| widgets::secondary_button(ui, &label))
+                .inner
+                .clicked()
+            {
+                extract = true;
+            }
+        });
+
+        if let Some((index, checked)) = toggled {
+            contents.set_checked(index, checked);
+        }
+        if let Some(entry) = preview {
+            self.submit_preview(&ctx, entry);
+        }
+        if extract {
+            self.submit_extract(&ctx);
+        }
+    }
+
+    fn preview_window(&mut self, ctx: &egui::Context, p: &Palette) {
+        let s = self.s();
+        let Some(preview) = &self.dec.preview else {
+            return;
+        };
+        let mut open = true;
+        let title = preview.entry.display().to_string();
+        egui::Window::new(title)
+            .id(egui::Id::unique("timenc-preview"))
+            .open(&mut open)
+            .default_size([640.0, 440.0])
+            .collapsible(false)
+            .show(ctx, |ui| {
+                widgets::small_text(ui, s.preview_note, p.text_weak);
+                ui.separator();
+                match preview_text(&preview.data) {
+                    Some(text) => {
+                        ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+                            ui.label(RichText::new(text).monospace());
+                        });
+                    }
+                    None => {
+                        ui.label(s.preview_not_text);
+                    }
+                }
+            });
+        if !open {
+            // Dropping the preview wipes the buffer.
+            self.dec.preview = None;
         }
     }
 
@@ -953,6 +1263,27 @@ fn secret_row(
 
 fn entered(ui: &Ui, field: &egui::Response) -> bool {
     field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
+}
+
+/// The data as text, if it is UTF-8 without NUL bytes.
+fn preview_text(data: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(data).ok()?;
+    (!text.contains('\0')).then_some(text)
+}
+
+fn format_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
 }
 
 fn optional_path(value: &str) -> Option<PathBuf> {
