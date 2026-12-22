@@ -14,20 +14,6 @@ are all welcome.
   format): open an issue first, so we can agree on the approach before you
   spend time on it.
 
-## Setting up
-
-You only need a [Rust toolchain](https://rustup.rs/).
-
-```bash
-git clone https://github.com/SnowTimSwiss/TimENC.git
-cd TimENC
-cargo build                        # library and command-line tool
-cd gui && cargo run                # GUI
-```
-
-The repository has two crates: the library and CLI in the root (`src/`), and
-the GUI in `gui/`. The GUI uses the library and keeps no crypto of its own.
-
 ## Before you open a pull request
 
 CI runs these, so run them locally first:
