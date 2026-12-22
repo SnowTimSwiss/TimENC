@@ -9,23 +9,9 @@ attacker gets out of it.
 
 ## Try to break it
 
-TimENC has not been audited by anyone outside the project, so please try.
-There is no bounty, but you get credit in the release notes if you want.
+Please go for it! Try to break it!
 
 These count as a break (for files from the current format, v6):
-
-* getting the contents, file name or folder structure without the password
-  and keyfile, or faster than by guessing the password
-* changing, cutting off, reordering or extending a file without decryption
-  failing
-* a file that opens with two different passwords and shows different content
-* making TimENC write outside the output folder, run out of memory while
-  reading a header, or crash on a broken file
-* a flaw in how keys are derived and split (see [docs/DESIGN.md](docs/DESIGN.md)
-  and `src/format/mod.rs`)
-
-These don't: guessing a weak password, malware on the computer running TimENC,
-what the file system shows (name, size, dates), and the limits listed below.
 
 ## What TimENC protects against
 
