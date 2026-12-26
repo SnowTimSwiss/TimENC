@@ -3,6 +3,7 @@
 
 mod app;
 mod config;
+mod explorer;
 mod i18n;
 mod paths;
 mod secret;

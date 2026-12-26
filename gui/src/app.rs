@@ -13,6 +13,7 @@ use timenc::{Credentials, DecryptOptions, EncryptOptions, Entry, EntryKind, KdfP
 use zeroize::Zeroizing;
 
 use crate::config;
+use crate::explorer::{Event, Explorer};
 use crate::i18n::{Language, Strings};
 use crate::paths::{suggest_decrypted_output, suggest_encrypted_output, OpenRequest};
 use crate::secret::SecretString;
@@ -157,6 +158,8 @@ pub struct TimencApp {
     keyfile_output: String,
     focus_keyfile_output: bool,
     running: Option<Running>,
+    /// An encrypted file opened like a folder; covers the pages while set.
+    explorer: Option<Explorer>,
     dialog: Option<PendingDialog>,
     open_requests: Receiver<Option<OpenRequest>>,
     _instance: Option<single_instance::Guard>,
@@ -203,6 +206,7 @@ impl TimencApp {
             keyfile_output: String::new(),
             focus_keyfile_output: false,
             running: None,
+            explorer: None,
             dialog: None,
             open_requests,
             _instance: instance,
@@ -494,6 +498,14 @@ impl TimencApp {
     fn submit_list(&mut self, ctx: &egui::Context) {
         if let Some((input, credentials)) = self.read_request() {
             self.start(ctx, Job::List { input, credentials });
+        }
+    }
+
+    fn submit_open(&mut self, ctx: &egui::Context) {
+        if let Some((input, credentials)) = self.read_request() {
+            self.explorer = Some(Explorer::open(ctx, input, credentials));
+            self.status_text = None;
+            self.status_kind = StatusKind::Neutral;
         }
     }
 
@@ -882,6 +894,13 @@ impl TimencApp {
         ui.horizontal(|ui| {
             let busy = self.busy();
             if ui
+                .add_enabled_ui(!busy, |ui| widgets::secondary_button(ui, s.open_btn))
+                .inner
+                .clicked()
+            {
+                self.submit_open(&ctx);
+            }
+            if ui
                 .add_enabled_ui(!busy, |ui| widgets::secondary_button(ui, s.contents_btn))
                 .inner
                 .clicked()
@@ -1134,6 +1153,34 @@ impl TimencApp {
 }
 
 impl eframe::App for TimencApp {
+    /// Also runs while the window is hidden behind the program editing a file.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let s = self.s();
+        let Some(explorer) = &mut self.explorer else {
+            return;
+        };
+        if ctx.input(|i| i.viewport().close_requested()) && !explorer.can_exit() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            explorer.exit_after = true;
+            explorer.request_close();
+        }
+        let exit = explorer.exit_after;
+        match explorer.tick(ctx, s) {
+            Event::Stay => return,
+            Event::Close => {
+                // The password goes once the file is no longer open.
+                self.dec.password.clear();
+                self.dec.show_password = false;
+                self.dec.contents = None;
+                if exit {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            Event::Failed(message) => self.fail(&message),
+        }
+        self.explorer = None;
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.sync_theme(&ctx);
@@ -1151,7 +1198,19 @@ impl eframe::App for TimencApp {
                 .map(|f| f.path().to_path_buf())
                 .filter(|p| !p.as_os_str().is_empty())
         });
-        if let Some(path) = dropped {
+        if let Some(explorer) = &mut self.explorer {
+            let files: Vec<PathBuf> = ctx.input(|i| {
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .map(|f| f.path().to_path_buf())
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .collect()
+            });
+            if !files.is_empty() {
+                explorer.add_files(&files, self.language.strings());
+            }
+        } else if let Some(path) = dropped {
             if !self.busy() {
                 self.handle_drop(path);
             }
@@ -1175,6 +1234,9 @@ impl eframe::App for TimencApp {
                         (Page::Tools, s.nav_tools),
                         (Page::Settings, s.nav_settings),
                     ] {
+                        if self.explorer.is_some() {
+                            break;
+                        }
                         if widgets::nav_tab(ui, p, label, self.page == page).clicked() {
                             self.page = page;
                         }
@@ -1195,6 +1257,10 @@ impl eframe::App for TimencApp {
                         .inner_margin(Margin::symmetric(24, 18))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
+                            if let Some(explorer) = &mut self.explorer {
+                                explorer.ui(ui, p, s);
+                                return;
+                            }
                             match self.page {
                                 Page::Encrypt => self.encrypt_page(ui, p),
                                 Page::Decrypt => self.decrypt_page(ui, p),
@@ -1271,7 +1337,7 @@ fn preview_text(data: &[u8]) -> Option<&str> {
     (!text.contains('\0')).then_some(text)
 }
 
-fn format_size(bytes: u64) -> String {
+pub(crate) fn format_size(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
     let mut value = bytes as f64;
     let mut unit = 0;

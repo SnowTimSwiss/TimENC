@@ -20,9 +20,7 @@ zeroize = "1.7"
 pollster = "1"
 # Same version timenc uses; finds the config directory for the language setting.
 dirs = "5"
-
-[dev-dependencies]
-# Same version timenc uses.
+# Private folder for the files opened from an encrypted file.
 tempfile = "3"
 
 [target.'cfg(target_os = "linux")'.dependencies]

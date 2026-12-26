@@ -147,8 +147,8 @@ impl fmt::Debug for DecryptOptions {
 
 /// Counts the bytes written to it and discards them.
 #[derive(Default)]
-struct CountingWriter {
-    count: u64,
+pub(crate) struct CountingWriter {
+    pub(crate) count: u64,
 }
 
 impl Write for CountingWriter {
@@ -238,13 +238,13 @@ impl BackgroundHasher {
 ///
 /// Hashing is only worth its cost when the result is used (verifying before the
 /// source is deleted), so it is off unless requested.
-struct HashingWriter<W: Write> {
+pub(crate) struct HashingWriter<W: Write> {
     inner: W,
     hasher: Option<BackgroundHasher>,
 }
 
 impl<W: Write> HashingWriter<W> {
-    fn new(inner: W, enabled: bool) -> Self {
+    pub(crate) fn new(inner: W, enabled: bool) -> Self {
         Self {
             inner,
             hasher: enabled.then(BackgroundHasher::new),
@@ -252,7 +252,7 @@ impl<W: Write> HashingWriter<W> {
     }
 
     /// Returns the inner writer and, if hashing was on, the digest.
-    fn into_parts(self) -> (W, Option<Vec<u8>>) {
+    pub(crate) fn into_parts(self) -> (W, Option<Vec<u8>>) {
         (self.inner, self.hasher.map(BackgroundHasher::finish))
     }
 }
@@ -483,7 +483,7 @@ pub fn encrypt(input_path: &Path, options: EncryptOptions) -> Result<PathBuf> {
 /// Guards against anything between the encryptor and the disk going wrong
 /// before the source is deleted. No second Argon2id run is needed: the keys
 /// are the ones the file was just written with.
-fn verify_encrypted_file(
+pub(crate) fn verify_encrypted_file(
     path: &Path,
     expected_header: &format::v6::Header,
     expected_metadata: &format::v6::Metadata,
@@ -540,7 +540,7 @@ fn persist_new_file(temp_file: NamedTempFile, target: &Path) -> Result<()> {
 
 /// Flushes a directory entry to disk, so that a rename into it survives a
 /// crash. Best-effort, and a no-op where directories cannot be opened.
-fn sync_dir(dir: &Path) {
+pub(crate) fn sync_dir(dir: &Path) {
     #[cfg(unix)]
     if let Ok(dir) = File::open(dir) {
         let _ = dir.sync_all();

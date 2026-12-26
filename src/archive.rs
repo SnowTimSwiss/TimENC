@@ -153,6 +153,17 @@ impl Read for PipeReader {
 pub(crate) struct PayloadInfo {
     pub name: String,
     pub is_dir: bool,
+    pub compressed: bool,
+    /// Set for current-format files only.
+    pub v6: Option<V6Info>,
+}
+
+pub(crate) struct V6Info {
+    pub compressed: bool,
+    pub kdf: crate::KdfParams,
+    pub payload_len: u64,
+    /// Offset of the first data chunk.
+    pub data_start: u64,
 }
 
 /// A parsed file, ready to have its payload decrypted.
@@ -190,6 +201,8 @@ impl Source {
                 let info = PayloadInfo {
                     name: header.original_name.clone(),
                     is_dir: header.is_dir,
+                    compressed: false,
+                    v6: None,
                 };
                 Ok((Source::V3(header), info, false))
             }
@@ -202,6 +215,8 @@ impl Source {
                 let info = PayloadInfo {
                     name: metadata.original_name,
                     is_dir: metadata.is_dir,
+                    compressed: metadata.compressed,
+                    v6: None,
                 };
                 Ok((Source::V4(header), info, metadata.compressed))
             }
@@ -218,6 +233,13 @@ impl Source {
                 let info = PayloadInfo {
                     name: metadata.original_name.clone(),
                     is_dir: metadata.is_dir,
+                    compressed: metadata.compressed,
+                    v6: Some(V6Info {
+                        compressed: metadata.compressed,
+                        kdf: header.kdf,
+                        payload_len: metadata.payload_len,
+                        data_start: format::v6::HEADER_LEN as u64 + u64::from(header.metadata_len),
+                    }),
                 };
                 let compressed = metadata.compressed;
                 Ok((Source::V6(header, metadata, keys), info, compressed))
@@ -372,7 +394,7 @@ fn normalize(path: &Path) -> PathBuf {
 
 /// A validated archive entry: its normalised path and kind, or `None` for
 /// entries that carry no file (pax global headers).
-fn check_entry<R: Read>(entry: &tar::Entry<'_, R>) -> Result<Option<(PathBuf, EntryKind)>> {
+pub(crate) fn check_entry<R: Read>(entry: &tar::Entry<'_, R>) -> Result<Option<(PathBuf, EntryKind)>> {
     let entry_type = entry.header().entry_type();
     ensure_supported_entry_type(entry_type)?;
     let path = entry.path()?;
