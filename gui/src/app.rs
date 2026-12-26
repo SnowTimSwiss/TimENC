@@ -620,7 +620,8 @@ impl TimencApp {
             }
             Outcome::Listing { input, listing } => {
                 let count = listing.entries.len();
-                self.dec.contents = Some(Contents::new(input.to_string_lossy().into_owned(), listing));
+                self.dec.contents =
+                    Some(Contents::new(input.to_string_lossy().into_owned(), listing));
                 let message = format!(
                     "{} - {}",
                     s.listed_ok,
@@ -936,7 +937,8 @@ impl TimencApp {
             ui.horizontal(|ui| {
                 widgets::small_text(
                     ui,
-                    &s.contents_count.replace("{n}", &contents.rows.len().to_string()),
+                    &s.contents_count
+                        .replace("{n}", &contents.rows.len().to_string()),
                     p.text_weak,
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -966,7 +968,10 @@ impl TimencApp {
                                 if row.entry.kind == EntryKind::File {
                                     if row.entry.size <= worker::PREVIEW_LIMIT
                                         && ui
-                                            .add_enabled(!busy, egui::Button::new(s.preview_btn).small())
+                                            .add_enabled(
+                                                !busy,
+                                                egui::Button::new(s.preview_btn).small(),
+                                            )
                                             .clicked()
                                     {
                                         preview = Some(row.entry.path.clone());
@@ -985,7 +990,9 @@ impl TimencApp {
             let picked = contents.rows.iter().filter(|row| row.checked).count();
             let label = s.extract_btn.replace("{n}", &picked.to_string());
             if ui
-                .add_enabled_ui(!busy && picked > 0, |ui| widgets::secondary_button(ui, &label))
+                .add_enabled_ui(!busy && picked > 0, |ui| {
+                    widgets::secondary_button(ui, &label)
+                })
                 .inner
                 .clicked()
             {
@@ -1219,13 +1226,14 @@ impl eframe::App for TimencApp {
         let p = theme::palette(ctx.theme());
         let s = self.s();
 
-        Panel::top("nav")
-            .frame(
+        // The folder view has a header of its own.
+        if self.explorer.is_none() {
+            let nav = Panel::top("nav").frame(
                 Frame::new()
                     .fill(p.bg_secondary)
                     .inner_margin(Margin::symmetric(14, 0)),
-            )
-            .show(ui, |ui| {
+            );
+            nav.show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     for (page, label) in [
@@ -1234,9 +1242,6 @@ impl eframe::App for TimencApp {
                         (Page::Tools, s.nav_tools),
                         (Page::Settings, s.nav_settings),
                     ] {
-                        if self.explorer.is_some() {
-                            break;
-                        }
                         if widgets::nav_tab(ui, p, label, self.page == page).clicked() {
                             self.page = page;
                         }
@@ -1248,6 +1253,7 @@ impl eframe::App for TimencApp {
                     });
                 });
             });
+        }
 
         CentralPanel::default()
             .frame(Frame::new().fill(p.bg_secondary))

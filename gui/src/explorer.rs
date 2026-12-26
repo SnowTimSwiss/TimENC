@@ -12,7 +12,11 @@ use std::process::Command;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime};
 
-use eframe::egui::{self, vec2, Align, Layout, RichText, ScrollArea, Sense, Ui};
+use eframe::egui::text::{LayoutJob, TextWrapping};
+use eframe::egui::{
+    self, pos2, vec2, Align, Align2, Color32, FontId, Frame, Key, Layout, Margin, Painter, Pos2,
+    Rect, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, WidgetInfo,
+};
 use tempfile::TempDir;
 use timenc::{Change, Credentials, Entry, EntryKind, Session};
 
@@ -574,174 +578,379 @@ impl Explorer {
         let ctx = ui.ctx().clone();
         let loading =
             self.entries.is_empty() && self.job.as_ref().is_some_and(|j| j.action.is_none());
-        let in_root = self.cwd.components().count() <= 1;
 
+        self.header(ui, p, s);
+        if loading {
+            ui.add_space(40.0);
+            ui.vertical_centered(|ui| {
+                ui.add(egui::Spinner::new().size(28.0));
+                ui.add_space(6.0);
+                ui.label(RichText::new(s.working).color(p.text_weak));
+            });
+            return;
+        }
+        ui.add_space(10.0);
+        ui.add_enabled_ui(!self.closing, |ui| {
+            self.toolbar(ui, p, s);
+            ui.add_space(2.0);
+            self.table(ui, p, s);
+        });
+        self.footer(ui, p, s);
+        self.keys(&ctx, s);
+        self.dialogs(&ctx, p, s);
+    }
+
+    fn header(&mut self, ui: &mut Ui, p: &Palette, s: &Strings) {
         ui.horizontal(|ui| {
-            widgets::page_title(ui, &self.title);
+            let (rect, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
+            ui.painter()
+                .rect_filled(rect, 10, p.accent.gamma_multiply(0.16));
+            paint_lock(ui.painter(), rect.center(), p.accent);
+            ui.add_space(4.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.set_max_width((ui.available_width() - 130.0).max(100.0));
+                ui.add(egui::Label::new(RichText::new(&self.title).size(18.0).strong()).truncate());
+                ui.add(
+                    egui::Label::new(RichText::new(s.open_hint).size(12.0).color(p.text_weak))
+                        .truncate(),
+                );
+            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if widgets::secondary_button(ui, s.open_close).clicked() {
                     self.request_close();
                 }
             });
         });
-        if loading {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(s.working);
-            });
-            return;
-        }
-        widgets::page_hint(ui, p, s.open_hint);
+    }
 
-        ui.add_enabled_ui(!self.closing, |ui| {
-            ui.horizontal(|ui| {
+    fn chosen(&self) -> Option<Entry> {
+        let selected = self.selected.as_ref()?;
+        self.entries.iter().find(|e| e.path == *selected).cloned()
+    }
+
+    fn go_to(&mut self, folder: PathBuf) {
+        self.cwd = folder;
+        self.selected = None;
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui, p: &Palette, s: &Strings) {
+        let ctx = ui.ctx().clone();
+        let chosen = self.chosen();
+        ui.horizontal(|ui| {
+            if self.is_dir {
+                // Every folder on the way here; click to go back to it.
+                let crumbs: Vec<PathBuf> = self
+                    .cwd
+                    .ancestors()
+                    .filter(|a| !a.as_os_str().is_empty())
+                    .map(Path::to_path_buf)
+                    .collect();
+                let up = crumbs.len() > 1;
+                let button = ui
+                    .add_enabled(up, egui::Button::new("").min_size(vec2(36.0, 36.0)))
+                    .on_hover_text(s.open_up);
+                let color = if up { p.text } else { p.text_weak };
+                paint_back(ui.painter(), button.rect.center(), color);
+                if button.clicked() {
+                    self.go_to(crumbs[1].clone());
+                }
+                for (index, folder) in crumbs.iter().enumerate().rev() {
+                    let name = file_name(folder);
+                    let current = index == 0;
+                    let text =
+                        RichText::new(name).color(if current { p.text } else { p.text_weak });
+                    let text = if current { text.strong() } else { text };
+                    if ui.add(egui::Button::new(text).frame(false)).clicked() {
+                        self.go_to(folder.clone());
+                    }
+                    if !current {
+                        ui.label(RichText::new("/").color(p.text_weak));
+                    }
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.is_dir {
-                    ui.add_enabled_ui(!in_root, |ui| {
-                        if widgets::secondary_button(ui, s.open_up).clicked() {
-                            self.cwd.pop();
-                            self.selected = None;
-                        }
-                    });
-                    if widgets::secondary_button(ui, s.open_add).clicked() {
+                    let add = egui::Button::new(
+                        RichText::new(format!("+  {}", s.open_add))
+                            .color(p.on_accent)
+                            .strong(),
+                    )
+                    .fill(p.accent)
+                    .min_size(vec2(0.0, 36.0));
+                    if ui.add(add).clicked() {
                         self.pick_files(&ctx);
                     }
                     if widgets::secondary_button(ui, s.open_new_folder).clicked() {
                         self.new_folder = Some(String::new());
                     }
                 }
-                let chosen = self.selected.as_ref().and_then(|selected| {
-                    self.entries.iter().find(|e| e.path == *selected).cloned()
-                });
-                ui.add_enabled_ui(chosen.is_some(), |ui| {
-                    if widgets::secondary_button(ui, s.open_open).clicked() {
-                        if let Some(entry) = &chosen {
-                            self.open_entry(entry, s);
-                        }
-                    }
+                if let Some(entry) = &chosen {
                     if self.is_dir && widgets::secondary_button(ui, s.open_delete).clicked() {
-                        self.confirm_delete = chosen.as_ref().map(|e| e.path.clone());
+                        self.confirm_delete = Some(entry.path.clone());
                     }
-                });
+                    if widgets::secondary_button(ui, s.open_open).clicked() {
+                        self.open_entry(entry, s);
+                    }
+                }
             });
-            ui.add_space(4.0);
-            ui.label(RichText::new(format!("{}/", self.cwd.display())).color(p.text_weak));
-            self.list(ui, p, s);
         });
-
-        ui.add_space(6.0);
-        if self.saving() {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(s.open_saving);
-            });
-        } else if let Some((kind, message)) = &self.message {
-            let color = match kind {
-                StatusKind::Error => p.danger,
-                StatusKind::Success => p.success,
-                _ => p.text_weak,
-            };
-            ui.label(RichText::new(message).color(color));
-        } else if self.job.is_some() {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(s.working);
-            });
-        }
-        self.dialogs(&ctx, s);
     }
 
-    fn list(&mut self, ui: &mut Ui, p: &Palette, s: &Strings) {
+    /// The entries of the current folder, folders first.
+    fn rows(&self) -> Vec<Entry> {
         let mut rows: Vec<Entry> = self
             .entries
             .iter()
             .filter(|e| e.path.parent() == Some(self.cwd.as_path()))
             .cloned()
             .collect();
-        rows.sort_by_key(|e| {
-            let name = e
-                .path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_lowercase());
-            (e.kind != EntryKind::Directory, name)
+        rows.sort_by_cached_key(|e| {
+            (
+                e.kind != EntryKind::Directory,
+                file_name(&e.path).to_lowercase(),
+            )
         });
-        widgets::card(ui, p, |ui| {
-            ui.set_width(ui.available_width());
-            // Compact rows, so name and size share a line.
-            let spacing = ui.spacing_mut();
-            spacing.interact_size.y = 22.0;
-            spacing.item_spacing.y = 2.0;
-            spacing.button_padding = vec2(8.0, 2.0);
-            let height = (ui.ctx().content_rect().height() - 300.0).max(120.0);
-            ScrollArea::vertical()
-                .max_height(height)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    if rows.is_empty() {
-                        widgets::small_text(ui, s.open_empty, p.text_weak);
-                    }
-                    for entry in &rows {
-                        let mut name = entry
-                            .path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        match entry.kind {
-                            EntryKind::Directory => name.push('/'),
-                            EntryKind::Symlink => name.push_str(" ->"),
-                            EntryKind::File => {}
+        rows
+    }
+
+    fn table(&mut self, ui: &mut Ui, p: &Palette, s: &Strings) {
+        let rows = self.rows();
+        let height = (ui.ctx().content_rect().bottom() - ui.cursor().top() - 72.0).max(160.0);
+        Frame::new()
+            .fill(p.bg_primary)
+            .stroke(Stroke::new(1.0, p.border))
+            .corner_radius(8)
+            .inner_margin(Margin::same(6))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 1.0;
+                let (head, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+                let columns = Columns::new(head);
+                let font = FontId::proportional(11.5);
+                let painter = ui.painter();
+                let title = |x: f32, align, text: &str| {
+                    painter.text(
+                        pos2(x, head.center().y),
+                        align,
+                        text,
+                        font.clone(),
+                        p.text_weak,
+                    );
+                };
+                title(columns.name, Align2::LEFT_CENTER, s.open_col_name);
+                if let Some(x) = columns.kind {
+                    title(x, Align2::LEFT_CENTER, s.open_col_type);
+                }
+                title(columns.size, Align2::RIGHT_CENTER, s.open_col_size);
+                painter.hline(
+                    head.x_range(),
+                    head.bottom() + 1.0,
+                    Stroke::new(1.0, p.border),
+                );
+                ui.add_space(3.0);
+
+                ScrollArea::vertical()
+                    .max_height(height - 40.0)
+                    .min_scrolled_height(height - 40.0)
+                    .auto_shrink(false)
+                    .show(ui, |ui| {
+                        if rows.is_empty() {
+                            ui.add_space(height / 3.0 - 20.0);
+                            ui.vertical_centered(|ui| {
+                                ui.label(RichText::new(s.open_empty).color(p.text_weak));
+                            });
                         }
-                        let selected = self.selected.as_ref() == Some(&entry.path);
-                        let size = vec2(ui.available_width(), 24.0);
-                        ui.allocate_ui_with_layout(
-                            size,
-                            Layout::right_to_left(Align::Center),
-                            |ui| {
-                                if entry.kind == EntryKind::File {
-                                    ui.label(
-                                        RichText::new(crate::app::format_size(entry.size))
-                                            .color(p.text_weak)
-                                            .monospace(),
-                                    );
-                                }
-                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                    let row = ui.add_sized(
-                                        vec2(ui.available_width(), 22.0),
-                                        egui::Button::selectable(selected, name.as_str())
-                                            .right_text("")
-                                            .sense(Sense::click()),
-                                    );
-                                    if row.double_clicked() {
-                                        self.open_entry(entry, s);
-                                    } else if row.clicked() {
-                                        self.selected = Some(entry.path.clone());
-                                    }
-                                });
-                            },
-                        );
-                    }
-                });
+                        for entry in &rows {
+                            self.row(ui, p, s, entry);
+                        }
+                    });
+            });
+    }
+
+    fn row(&mut self, ui: &mut Ui, p: &Palette, s: &Strings, entry: &Entry) {
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+        let name = file_name(&entry.path);
+        let selected = self.selected.as_ref() == Some(&entry.path);
+        response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &name));
+
+        let painter = ui.painter();
+        if selected {
+            painter.rect_filled(rect, 6, p.accent.gamma_multiply(0.22));
+        } else if response.hovered() {
+            painter.rect_filled(rect, 6, p.bg_tertiary);
+        }
+
+        let columns = Columns::new(rect);
+        let y = rect.center().y;
+        let icon = pos2(columns.name - 20.0, y);
+        let extension = entry
+            .path
+            .extension()
+            .map(|e| e.to_string_lossy().to_uppercase());
+        let kind = match entry.kind {
+            EntryKind::Directory => {
+                paint_folder(painter, icon, p.warning);
+                s.open_type_folder.to_string()
+            }
+            EntryKind::Symlink => {
+                paint_file(painter, icon, p.text_weak);
+                s.open_type_link.to_string()
+            }
+            EntryKind::File => {
+                paint_file(painter, icon, file_color(p, extension.as_deref()));
+                match &extension {
+                    Some(ext) => s.open_type_ext.replace("{ext}", ext),
+                    None => s.open_type_file.to_string(),
+                }
+            }
+        };
+
+        let cell = |x: f32, width: f32, text: &str, size: f32, color: Color32| {
+            let mut job =
+                LayoutJob::simple_singleline(text.to_owned(), FontId::proportional(size), color);
+            job.wrap = TextWrapping::truncate_at_width(width.max(20.0));
+            let galley = painter.layout_job(job);
+            painter.galley(pos2(x, y - galley.size().y / 2.0), galley, color);
+        };
+        let name_end = columns.kind.unwrap_or(columns.size - 80.0);
+        cell(
+            columns.name,
+            name_end - columns.name - 12.0,
+            &name,
+            14.0,
+            p.text,
+        );
+        if let Some(x) = columns.kind {
+            cell(x, columns.size - x - 90.0, &kind, 12.5, p.text_weak);
+        }
+        if entry.kind == EntryKind::File {
+            painter.text(
+                pos2(columns.size, y),
+                Align2::RIGHT_CENTER,
+                crate::app::format_size(entry.size),
+                FontId::proportional(12.5),
+                p.text_weak,
+            );
+        }
+
+        if response.double_clicked() {
+            self.open_entry(entry, s);
+        } else if response.clicked() || response.secondary_clicked() {
+            self.selected = Some(entry.path.clone());
+        }
+        response.context_menu(|ui| {
+            if ui.button(s.open_open).clicked() {
+                self.open_entry(entry, s);
+                ui.close();
+            }
+            if self.is_dir && ui.button(s.open_delete).clicked() {
+                self.confirm_delete = Some(entry.path.clone());
+                ui.close();
+            }
         });
     }
 
-    fn dialogs(&mut self, ctx: &egui::Context, s: &Strings) {
+    fn footer(&mut self, ui: &mut Ui, p: &Palette, s: &Strings) {
+        let rows = self.rows();
+        let bytes: u64 = rows.iter().map(|e| e.size).sum();
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            widgets::small_text(
+                ui,
+                &format!(
+                    "{}  \u{00B7}  {}",
+                    s.open_items.replace("{n}", &rows.len().to_string()),
+                    crate::app::format_size(bytes)
+                ),
+                p.text_weak,
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.saving() {
+                    widgets::small_text(ui, s.open_saving, p.text);
+                    ui.add(egui::Spinner::new().size(13.0));
+                } else if let Some((kind, message)) = &self.message {
+                    let color = match kind {
+                        StatusKind::Error => p.danger,
+                        StatusKind::Success => p.success,
+                        StatusKind::Neutral => p.text_weak,
+                    };
+                    ui.add(
+                        egui::Label::new(RichText::new(message).size(12.0).color(color)).truncate(),
+                    )
+                    .on_hover_text(message);
+                } else if self.job.is_some() {
+                    widgets::small_text(ui, s.working, p.text_weak);
+                    ui.add(egui::Spinner::new().size(13.0));
+                }
+            });
+        });
+    }
+
+    /// Arrows move the selection, Enter opens, Backspace goes up, Delete asks.
+    fn keys(&mut self, ctx: &egui::Context, s: &Strings) {
+        let dialog_open = self.new_folder.is_some()
+            || self.confirm_delete.is_some()
+            || self.confirm_close
+            || self.confirm_discard;
+        // A focused button handles Enter itself.
+        if dialog_open || self.closing || ctx.memory(|m| m.focused().is_some()) {
+            return;
+        }
+        let pressed = |key| ctx.input(|i| i.key_pressed(key));
+        let step = i32::from(pressed(Key::ArrowDown)) - i32::from(pressed(Key::ArrowUp));
+        if step != 0 {
+            let rows = self.rows();
+            let current = rows
+                .iter()
+                .position(|e| Some(&e.path) == self.selected.as_ref());
+            let next = match current {
+                Some(i) => (i as i32 + step).clamp(0, rows.len() as i32 - 1) as usize,
+                None => 0,
+            };
+            self.selected = rows.get(next).map(|e| e.path.clone());
+        }
+        if pressed(Key::Enter) {
+            if let Some(entry) = self.chosen() {
+                self.open_entry(&entry, s);
+            }
+        }
+        if pressed(Key::Backspace) && self.cwd.components().count() > 1 {
+            let mut up = self.cwd.clone();
+            up.pop();
+            self.go_to(up);
+        }
+        if pressed(Key::Delete) && self.is_dir {
+            self.confirm_delete = self.chosen().map(|e| e.path);
+        }
+    }
+
+    fn dialogs(&mut self, ctx: &egui::Context, p: &Palette, s: &Strings) {
         if let Some(mut name) = self.new_folder.take() {
             let mut keep = true;
             question(ctx, "timenc-new-folder", s.open_new_folder, |ui| {
-                let field = ui.text_edit_singleline(&mut name);
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut name)
+                        .desired_width(f32::INFINITY)
+                        .margin(Margin::symmetric(10, 9)),
+                );
                 field.request_focus();
-                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let enter = ui.input(|i| i.key_pressed(Key::Enter));
                 let valid = !name.trim().is_empty() && !name.contains(['/', '\\']);
-                ui.horizontal(|ui| {
-                    let create = ui
-                        .add_enabled(valid, egui::Button::new(s.create_btn))
-                        .clicked();
-                    if valid && (create || enter) {
+                ui.add_space(6.0);
+                buttons(ui, |ui| {
+                    let create = ui.add_enabled(valid, filled(s.create_btn, p.accent, p));
+                    if valid && (create.clicked() || enter) {
                         self.change(Change::CreateDir {
                             path: self.cwd.join(name.trim()),
                         });
                         keep = false;
                     }
-                    if ui.button(s.open_cancel).clicked() {
+                    if ui.button(s.open_cancel).clicked()
+                        || ui.input(|i| i.key_pressed(Key::Escape))
+                    {
                         keep = false;
                     }
                 });
@@ -752,12 +961,10 @@ impl Explorer {
         }
         if let Some(path) = self.confirm_delete.clone() {
             question(ctx, "timenc-delete", s.open_delete, |ui| {
-                ui.label(
-                    s.open_delete_question
-                        .replace("{name}", &path.display().to_string()),
-                );
-                ui.horizontal(|ui| {
-                    if ui.button(s.open_delete).clicked() {
+                ui.label(s.open_delete_question.replace("{name}", &file_name(&path)));
+                ui.add_space(6.0);
+                buttons(ui, |ui| {
+                    if ui.add(filled(s.open_delete, p.danger, p)).clicked() {
                         self.confirm_delete = None;
                         self.selected = None;
                         self.change(Change::Remove { path: path.clone() });
@@ -771,8 +978,9 @@ impl Explorer {
         if self.confirm_close {
             question(ctx, "timenc-close", s.open_close, |ui| {
                 ui.label(s.open_close_question);
-                ui.horizontal(|ui| {
-                    if ui.button(s.open_close).clicked() {
+                ui.add_space(6.0);
+                buttons(ui, |ui| {
+                    if ui.add(filled(s.open_close, p.accent, p)).clicked() {
                         self.confirm_close = false;
                         self.closing = true;
                         // Closing is a reason to try a failed save again.
@@ -790,10 +998,11 @@ impl Explorer {
             question(ctx, "timenc-discard", s.open_discard, |ui| {
                 ui.label(s.open_discard_question);
                 if let Some((StatusKind::Error, message)) = &self.message {
-                    ui.label(message);
+                    ui.label(RichText::new(message).color(p.danger));
                 }
-                ui.horizontal(|ui| {
-                    if ui.button(s.open_discard).clicked() {
+                ui.add_space(6.0);
+                buttons(ui, |ui| {
+                    if ui.add(filled(s.open_discard, p.danger, p)).clicked() {
                         self.confirm_discard = false;
                         self.opened.clear();
                         self.closing = true;
@@ -808,16 +1017,101 @@ impl Explorer {
     }
 }
 
+/// Where the columns of the file table start.
+struct Columns {
+    name: f32,
+    /// Left out in a narrow window.
+    kind: Option<f32>,
+    /// Right edge of the size column.
+    size: f32,
+}
+
+impl Columns {
+    fn new(row: Rect) -> Self {
+        Self {
+            name: row.left() + 40.0,
+            kind: (row.width() > 560.0).then(|| row.right() - 260.0),
+            size: row.right() - 14.0,
+        }
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn file_color(p: &Palette, extension: Option<&str>) -> Color32 {
+    match extension.unwrap_or_default() {
+        "DOC" | "DOCX" | "ODT" | "RTF" | "TXT" | "MD" => p.accent,
+        "XLS" | "XLSX" | "ODS" | "CSV" => p.success,
+        "PDF" | "PPT" | "PPTX" | "ODP" => p.danger,
+        "JPG" | "JPEG" | "PNG" | "GIF" | "WEBP" | "SVG" | "HEIC" | "MP4" | "MOV" | "MKV"
+        | "MP3" | "FLAC" | "WAV" => Color32::from_rgb(0xa3, 0x71, 0xf7),
+        _ => p.text_weak,
+    }
+}
+
+// The icons are drawn here so they look the same everywhere, whatever fonts
+// the system has.
+
+fn paint_folder(painter: &Painter, center: Pos2, color: Color32) {
+    let tab = Rect::from_min_size(center + vec2(-9.0, -8.0), vec2(8.0, 5.0));
+    painter.rect_filled(tab, 2, color);
+    let body = Rect::from_center_size(center + vec2(0.0, 1.0), vec2(18.0, 13.0));
+    painter.rect_filled(body, 2, color);
+}
+
+fn paint_file(painter: &Painter, center: Pos2, color: Color32) {
+    let page = Rect::from_center_size(center, vec2(14.0, 18.0));
+    painter.rect(
+        page,
+        3,
+        color.gamma_multiply(0.18),
+        Stroke::new(1.4, color),
+        StrokeKind::Inside,
+    );
+    for (dy, width) in [(-3.0, 6.0), (0.5, 8.0), (4.0, 8.0)] {
+        let left = center.x - 4.0;
+        painter.hline(left..=left + width, center.y + dy, Stroke::new(1.2, color));
+    }
+}
+
+fn paint_back(painter: &Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.8, color);
+    let tip = center + vec2(-3.5, 0.0);
+    painter.line_segment([tip, tip + vec2(6.0, -6.0)], stroke);
+    painter.line_segment([tip, tip + vec2(6.0, 6.0)], stroke);
+}
+
+fn paint_lock(painter: &Painter, center: Pos2, color: Color32) {
+    let shackle = Rect::from_center_size(center + vec2(0.0, -4.0), vec2(10.0, 13.0));
+    painter.rect_stroke(shackle, 5, Stroke::new(2.2, color), StrokeKind::Middle);
+    let body = Rect::from_center_size(center + vec2(0.0, 4.0), vec2(17.0, 12.0));
+    painter.rect_filled(body, 3, color);
+}
+
+fn filled<'a>(label: &'a str, fill: Color32, p: &Palette) -> egui::Button<'a> {
+    egui::Button::new(RichText::new(label).color(p.on_accent).strong()).fill(fill)
+}
+
+/// Dialog buttons, the main one rightmost.
+fn buttons(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), 36.0),
+        Layout::right_to_left(Align::Center),
+        add,
+    );
+}
+
 fn question(ctx: &egui::Context, id: &str, title: &str, add: impl FnOnce(&mut Ui)) {
-    egui::Window::new(title)
-        .id(egui::Id::unique(id))
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
-        .show(ctx, |ui| {
-            ui.set_max_width(420.0);
-            add(ui);
-        });
+    egui::Modal::new(egui::Id::unique(id)).show(ctx, |ui| {
+        ui.set_width(360.0);
+        ui.label(RichText::new(title).size(16.0).strong());
+        ui.add_space(4.0);
+        add(ui);
+    });
 }
 
 /// A temporary folder only this user can read, in RAM if there is such a place.

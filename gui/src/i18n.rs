@@ -166,6 +166,14 @@ pub struct Strings {
     pub open_only_files: &'static str,
     pub open_is_program: &'static str,
     pub open_no_program: &'static str,
+    pub open_col_name: &'static str,
+    pub open_col_type: &'static str,
+    pub open_col_size: &'static str,
+    pub open_type_folder: &'static str,
+    pub open_type_link: &'static str,
+    pub open_type_file: &'static str,
+    pub open_type_ext: &'static str,
+    pub open_items: &'static str,
 }
 
 pub static EN: Strings = Strings {
@@ -278,6 +286,14 @@ pub static EN: Strings = Strings {
     open_only_files: "Only files can be added, not folders.",
     open_is_program: "This is a program. TimENC does not run programs from encrypted files; extract it first.",
     open_no_program: "Could not start a program for this file",
+    open_col_name: "Name",
+    open_col_type: "Type",
+    open_col_size: "Size",
+    open_type_folder: "Folder",
+    open_type_link: "Link",
+    open_type_file: "File",
+    open_type_ext: "{ext} file",
+    open_items: "Items: {n}",
 };
 
 pub static DE: Strings = Strings {
@@ -390,4 +406,12 @@ pub static DE: Strings = Strings {
     open_only_files: "Nur Dateien lassen sich hinzufügen, keine Ordner.",
     open_is_program: "Das ist ein Programm. TimENC führt keine Programme aus verschlüsselten Dateien aus; bitte zuerst extrahieren.",
     open_no_program: "Für diese Datei ließ sich kein Programm starten",
+    open_col_name: "Name",
+    open_col_type: "Typ",
+    open_col_size: "Größe",
+    open_type_folder: "Ordner",
+    open_type_link: "Verknüpfung",
+    open_type_file: "Datei",
+    open_type_ext: "{ext}-Datei",
+    open_items: "Elemente: {n}",
 };
