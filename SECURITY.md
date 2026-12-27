@@ -58,6 +58,11 @@ a cloud backup, and can try as many passwords as they like:
   a hidden `.timenc-*` folder) before the whole file is verified. Every part
   written has passed its check, and nothing is moved into place until the end.
   On failure it is deleted, not overwritten.
+* "Open as folder" writes each file you open, unencrypted, into a private
+  temporary folder (in RAM on Linux where possible) until the view is closed.
+  A crash can leave it behind, and it is deleted, not overwritten. Saving
+  replaces the `.timenc` file with a new one; the old blocks stay on disk until
+  reused.
 * The text preview and "Show" on a password field put a copy of the text in
   egui's display cache until it is evicted. The CLI's `-p` puts the password in
   the process list.

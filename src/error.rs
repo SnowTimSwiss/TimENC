@@ -46,6 +46,9 @@ pub enum Error {
     #[error("The source changed while it was being encrypted - nothing was written, please try again")]
     SourceChanged,
 
+    #[error("The encrypted file was changed by something else - nothing was written")]
+    ChangedOnDisk,
+
     #[error("The output file must not be inside the folder being encrypted")]
     OutputInsideInput,
 

@@ -28,7 +28,9 @@ threat model and how to report something.
 * Never overwrites an existing file and never leaves half-written output behind.
   Your original is only deleted if you ask for it, after the result has been
   checked.
-* No unencrypted temp copies; passwords and keys are wiped from memory after use
+* Encrypting and decrypting make no unencrypted temp copies (opening a file
+  from the folder view does, see below); passwords and keys are wiped from
+  memory after use
 * Safe with archives from others: no path traversal, hard links, devices or
   FIFOs, and nothing is written through a symlink the archive planted
 
@@ -52,6 +54,23 @@ light/dark setting.
 * Double-click a `.timenc` file to open it (on Linux it goes to the window that
   is already open)
 * Right-click a file or folder > "Encrypt with TimENC"
+* "Open as folder" on the Decrypt page, see below
+
+### Open as folder
+
+Browse an encrypted file, open things with your usual programs, add and delete
+files. When a program saves, TimENC writes the change back into the `.timenc`
+file: the new version is written next to it, checked, and only then replaces the
+old one.
+
+Other programs need a real file, so **each file you open is written out
+unencrypted** into a private temporary folder, which is removed when you close
+the view. On Linux that folder is in RAM (which can still be swapped to disk);
+on Windows and macOS it is on your disk. A crash or power cut can leave it
+behind (`timenc-open-*` in the temp folder). Your programs may also keep their
+own backups or "recent files" entries.
+
+Every save rewrites the whole `.timenc` file, so large ones take a while.
 
 The right-click entry comes with the Windows installer and with the `.deb` and
 `.rpm` packages for Dolphin, Nemo and GNOME Files (GNOME Files needs

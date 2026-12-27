@@ -175,7 +175,7 @@ fn run(job: Job) -> Outcome {
 /// Earlier GUI versions trimmed whitespace off the password, so a file
 /// encrypted there with a password like "secret " was really encrypted with
 /// "secret". Keep those files readable by retrying trimmed.
-fn retry_trimmed<T>(
+pub(crate) fn retry_trimmed<T>(
     password: &str,
     mut attempt: impl FnMut(String) -> timenc::Result<T>,
 ) -> timenc::Result<T> {
